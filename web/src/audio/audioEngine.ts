@@ -89,7 +89,7 @@ export class DjAudioEngine {
   }
 
   private pushCmd(cmd: number, deckId = 0, iVal = 0, fVal = 0): void {
-    this.pushCmd(cmd, deckId, iVal, fVal);
+    this.bridge?.push(cmd, deckId, iVal, fVal);
     if (this.mirrorToBridge && this.nativeBridge?.isConnected) {
       this.nativeBridge.sendControl(cmd, deckId, iVal, fVal);
     }

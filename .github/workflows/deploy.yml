@@ -1,0 +1,52 @@
+name: Build & Deploy SobinMusic DJ (Wasm + Vite)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust & wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust-dsp/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-dsp/Cargo.toml') }}
+
+      - name: Install wasm-bindgen-cli
+        run: |
+          if ! command -v wasm-bindgen &> /dev/null || [ "$(wasm-bindgen --version | awk '{print $2}')" != "0.2.130" ]; then
+            cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          fi
+
+      - name: Compile Rust/Wasm DSP engine
+        run: bash ./build-wasm.sh
+
+      - name: Install & Build Web Frontend
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build

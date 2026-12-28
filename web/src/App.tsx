@@ -1,0 +1,724 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bug,
+  Cable,
+  Play,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Volume2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { DeckId, DjAudioEngine, LoadedTrackInfo } from './audio/audioEngine';
+import { createDemoBeatFile } from './audio/demoTrack';
+import { EngineTelemetry } from './audio/sabRingBuffer';
+import { DeckPanel } from './components/DeckPanel';
+import { CrateTrack, FileManagerCrate } from './components/FileManagerCrate';
+import { DEFAULT_FX_STATE, DeckFxState, FxRackPanel } from './components/FxRackPanel';
+import { ChannelMixerState, MixerPanel } from './components/MixerPanel';
+import { RgbWaveformTrack } from './components/RgbWaveformTrack';
+import { MidiAction, RolandDj202Midi } from './midi/rolandDj202';
+
+const DEFAULT_CH_STATE: ChannelMixerState = {
+  gain: 1.0,
+  eqHigh: 1.0,
+  eqMid: 1.0,
+  eqLow: 1.0,
+  volume: 1.0,
+  cueEnable: false,
+};
+
+const EMPTY_DECK_TELEM = {
+  playheadSec: 0,
+  velocity: 0,
+  peakL: 0,
+  peakR: 0,
+  isPlaying: false,
+  isScratching: false,
+  trackLoaded: false,
+  totalSamples: 0,
+};
+
+export function App() {
+  const engineRef = useRef<DjAudioEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new DjAudioEngine();
+  }
+
+  const [isIsolated] = useState<boolean>(() => Boolean(window.crossOriginIsolated));
+  const [engineReady, setEngineReady] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [tracks, setTracks] = useState<[LoadedTrackInfo | null, LoadedTrackInfo | null]>([
+    null,
+    null,
+  ]);
+  const [crateTracks, setCrateTracks] = useState<CrateTrack[]>([]);
+
+  const [pitchPct, setPitchPct] = useState<[number, number]>([0, 0]);
+  const [pitchRange, setPitchRange] = useState<[8 | 16 | 50, 8 | 16 | 50]>([8, 8]);
+
+  const [chA, setChA] = useState<ChannelMixerState>({ ...DEFAULT_CH_STATE });
+  const [chB, setChB] = useState<ChannelMixerState>({ ...DEFAULT_CH_STATE });
+  const chARef = useRef(chA);
+  const chBRef = useRef(chB);
+  chARef.current = chA;
+  chBRef.current = chB;
+
+  const [crossfader, setCrossfader] = useState(0);
+  const [xfaderCurve, setXfaderCurve] = useState(0.75);
+  const [xfaderReverse, setXfaderReverse] = useState(false);
+  const [cueMix, setCueMix] = useState(0.25);
+  const [masterGain, setMasterGain] = useState(1.0);
+  const [splitMono, setSplitMono] = useState(false);
+  const [zoomSec, setZoomSec] = useState(14);
+  const [showFxStrip, setShowFxStrip] = useState(true);
+  const [fxTarget, setFxTarget] = useState<'A' | 'B' | 'AB'>('A');
+  const [fxState, setFxState] = useState<DeckFxState>({ ...DEFAULT_FX_STATE });
+  const [showDiag, setShowDiag] = useState(false);
+  const [diagLogs, setDiagLogs] = useState<string[]>([]);
+
+  const pushDiag = useCallback((msg: string) => {
+    const ts = new Date().toLocaleTimeString();
+    setDiagLogs((prev) => [`[${ts}] ${msg}`, ...prev].slice(0, 50));
+  }, []);
+
+  useEffect(() => {
+    const onErr = (e: ErrorEvent) => pushDiag(`ERROR: ${e.message}`);
+    const onRej = (e: PromiseRejectionEvent) =>
+      pushDiag(`PROMISE REJECTION: ${String(e.reason)}`);
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onRej);
+    return () => {
+      window.removeEventListener('error', onErr);
+      window.removeEventListener('unhandledrejection', onRej);
+    };
+  }, [pushDiag]);
+
+  // MIDI state
+  const [midiDevice, setMidiDevice] = useState<string | null>(null);
+  const [midiLastMsg, setMidiLastMsg] = useState<string>('');
+  const [showMidiLearn, setShowMidiLearn] = useState(false);
+  const [learningAction, setLearningAction] = useState<MidiAction | null>(null);
+  const midiRef = useRef<RolandDj202Midi | null>(null);
+
+  const [telemetry, setTelemetry] = useState<EngineTelemetry>({
+    sampleRate: 48000,
+    masterPeakL: 0,
+    masterPeakR: 0,
+    decks: [{ ...EMPTY_DECK_TELEM }, { ...EMPTY_DECK_TELEM }],
+  });
+
+  const handleChannelChange = useCallback((deck: DeckId, patch: Partial<ChannelMixerState>) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (patch.gain !== undefined) engine.setGain(patch.gain, deck);
+    if (patch.eqHigh !== undefined) engine.setEqHigh(patch.eqHigh, deck);
+    if (patch.eqMid !== undefined) engine.setEqMid(patch.eqMid, deck);
+    if (patch.eqLow !== undefined) engine.setEqLow(patch.eqLow, deck);
+    if (patch.volume !== undefined) engine.setVolume(patch.volume, deck);
+    if (patch.cueEnable !== undefined) engine.setCueEnable(patch.cueEnable, deck);
+
+    if (deck === 0) {
+      setChA((prev) => ({ ...prev, ...patch }));
+    } else {
+      setChB((prev) => ({ ...prev, ...patch }));
+    }
+  }, []);
+
+  // Initialize Roland DJ-202 MIDI mapper
+  useEffect(() => {
+    const midi = new RolandDj202Midi({
+      onPlayToggle: (deck) => {
+        void engineRef.current?.ensureResumed().then(() => {
+          engineRef.current?.togglePlay(deck);
+        });
+      },
+      onCuePress: (deck, pressed) => {
+        void engineRef.current?.ensureResumed().then(() => {
+          engineRef.current?.triggerCue(pressed, deck);
+        });
+      },
+      onCueMonitorToggle: (deck) => {
+        const cur = deck === 0 ? chARef.current.cueEnable : chBRef.current.cueEnable;
+        handleChannelChange(deck, { cueEnable: !cur });
+      },
+      onVolume: (deck, val) => handleChannelChange(deck, { volume: val }),
+      onPitch: (deck, ratio) => {
+        engineRef.current?.setPitch(ratio, deck);
+        const pct = (ratio - 1) * 100;
+        setPitchPct((prev) => (deck === 0 ? [pct, prev[1]] : [prev[0], pct]));
+      },
+      onEq: (deck, band, val) => {
+        if (band === 'high') handleChannelChange(deck, { eqHigh: val });
+        else if (band === 'mid') handleChannelChange(deck, { eqMid: val });
+        else handleChannelChange(deck, { eqLow: val });
+      },
+      onGain: (deck, val) => handleChannelChange(deck, { gain: val }),
+      onPlatterTouch: (deck, touched) => engineRef.current?.setScratchTouch(touched, deck),
+      onPlatterJog: (deck, ticks) => {
+        // ~180 samples per DJ-202 jog tick
+        const sr = engineRef.current?.sampleRate ?? 48000;
+        engineRef.current?.addScratchDelta(ticks * (sr / 260), deck);
+      },
+      onCrossfader: (val) => {
+        setCrossfader(val);
+        engineRef.current?.setCrossfader(val);
+      },
+      onCueMix: (val) => {
+        setCueMix(val);
+        engineRef.current?.setCueMix(val);
+      },
+      onMasterGain: (val) => {
+        setMasterGain(val);
+        engineRef.current?.setMasterGain(val);
+      },
+      onLastMessage: (msg) => {
+        setMidiLastMsg(msg);
+        setLearningAction(null);
+      },
+    });
+    midiRef.current = midi;
+  }, [handleChannelChange]);
+
+  // 60fps telemetry + bidirectional DJ-202 LED feedback
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      const t = engineRef.current?.readTelemetry();
+      if (t) {
+        setTelemetry(t);
+        midiRef.current?.syncLeds({
+          deckAPlaying: t.decks[0].isPlaying,
+          deckBPlaying: t.decks[1].isPlaying,
+          deckACue: chARef.current.cueEnable,
+          deckBCue: chBRef.current.cueEnable,
+          peakA: Math.max(t.decks[0].peakL, t.decks[0].peakR),
+          peakB: Math.max(t.decks[1].peakL, t.decks[1].peakR),
+        });
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const addFilesToCrate = (files: File[]) => {
+    setCrateTracks((prev) => {
+      const existing = new Set(prev.map((p) => `${p.name}:${p.sizeBytes}`));
+      const next = [...prev];
+      for (const f of files) {
+        const sig = `${f.name}:${f.size}`;
+        if (!existing.has(sig)) {
+          existing.add(sig);
+          next.push({
+            id: `${sig}:${Math.random().toString(36).slice(2, 7)}`,
+            name: f.name,
+            sizeBytes: f.size,
+            file: f,
+          });
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleLoadFile = async (file: File, deckId: DeckId): Promise<boolean> => {
+    setErrorMsg(null);
+    addFilesToCrate([file]);
+    try {
+      const info = await engineRef.current!.loadFile(file, deckId, (analysis) => {
+        setTracks((prev) => {
+          const cur = prev[deckId];
+          if (!cur || cur.name !== file.name) return prev;
+          const updated: LoadedTrackInfo = {
+            ...cur,
+            bpm: analysis.bpm,
+            firstBeatSec: analysis.firstBeatSec,
+            camelot: analysis.camelot,
+            keyName: analysis.keyName,
+            rgbPeaks: analysis.rgbPeaks,
+          };
+          return deckId === 0 ? [updated, prev[1]] : [prev[0], updated];
+        });
+        setCrateTracks((prev) =>
+          prev.map((ct) =>
+            ct.name === file.name ? { ...ct, bpm: analysis.bpm, camelot: analysis.camelot } : ct
+          )
+        );
+      });
+      setEngineReady(true);
+      setTracks((prev) => (deckId === 0 ? [info, prev[1]] : [prev[0], info]));
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      pushDiag(`ERROR: ${msg}`);
+      return false;
+    }
+  };
+
+  const handleSyncDeck = (deckId: DeckId) => {
+    const otherId: DeckId = deckId === 0 ? 1 : 0;
+    const myBpm = tracks[deckId]?.bpm;
+    const otherBpm = tracks[otherId]?.bpm;
+    if (!myBpm || !otherBpm) return;
+    const otherRatio = 1 + pitchPct[otherId] / 100;
+    const targetBpm = otherBpm * otherRatio;
+    const neededRatio = Math.max(0.5, Math.min(1.5, targetBpm / myBpm));
+    const neededPct = (neededRatio - 1) * 100;
+    engineRef.current?.setPitch(neededRatio, deckId);
+    setPitchPct((p) => (deckId === 0 ? [neededPct, p[1]] : [p[0], neededPct]));
+  };
+
+  const handleUpdateFx = (patch: Partial<DeckFxState>) => {
+    setFxState((prev) => {
+      const next = { ...prev, ...patch };
+      const targets: DeckId[] = fxTarget === 'AB' ? [0, 1] : fxTarget === 'A' ? [0] : [1];
+      for (const d of targets) {
+        if (patch.slipActive !== undefined || patch.slipDiv !== undefined) {
+          engineRef.current?.setSlipRoll(next.slipActive, next.slipDiv, d);
+        }
+        if (patch.brakeActive !== undefined || patch.brakeDur !== undefined) {
+          engineRef.current?.setVinylBrake(next.brakeActive, next.brakeDur, d);
+        }
+        if (
+          patch.echoActive !== undefined ||
+          patch.echoWet !== undefined ||
+          patch.echoFeedback !== undefined
+        ) {
+          engineRef.current?.setDubEcho(next.echoActive, next.echoWet, next.echoFeedback, d);
+        }
+        if (patch.crushActive !== undefined || patch.crushMacro !== undefined) {
+          engineRef.current?.setBitcrushSvf(next.crushActive, next.crushMacro, d);
+        }
+        if (
+          patch.gaterActive !== undefined ||
+          patch.gaterDiv !== undefined ||
+          patch.gaterDepth !== undefined
+        ) {
+          engineRef.current?.setGater(next.gaterActive, next.gaterDiv, next.gaterDepth, d);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleConnectMidi = async () => {
+    setErrorMsg(null);
+    try {
+      const res = await midiRef.current!.connect();
+      setMidiDevice(res.connected ?? 'No MIDI device found');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-black text-slate-100 flex flex-col">
+      {/* Top SobinMusic Header Bar */}
+      <header className="border-b border-red-700 bg-black px-4 py-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="border border-red-600 px-2.5 py-1 text-xs font-bold tracking-widest text-white">
+            $OB
+          </div>
+          <div>
+            <span className="text-xs font-bold tracking-[0.2em] text-white uppercase">
+              SOBINMUSIC DJ
+            </span>
+            <span className="ml-2 text-[10px] text-red-500 font-bold">
+              SERATO-CLASS WASM ENGINE
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[10px]">
+          <button
+            type="button"
+            onClick={() => {
+              const demoA = createDemoBeatFile(124, 8, 'A');
+              const demoB = createDemoBeatFile(126, 8, 'B');
+              void handleLoadFile(demoA, 0).then((ok) => {
+                if (ok) pushDiag('Loaded 124 BPM Demo Beat -> Deck A');
+              });
+              void handleLoadFile(demoB, 1).then((ok) => {
+                if (ok) pushDiag('Loaded 126 BPM Demo Beat -> Deck B');
+              });
+            }}
+            className="px-2 py-1 border border-cyan-500/70 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500 hover:text-black font-bold uppercase flex items-center gap-1"
+            title="Load synthesized 124/126 BPM demo tracks onto both decks for instant testing"
+          >
+            <Play className="h-3 w-3" />
+            LOAD DEMO BEATS
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDiag((v) => !v)}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              diagLogs.some((l) => l.includes('ERROR'))
+                ? 'border-red-500 bg-red-600 text-white'
+                : showDiag
+                  ? 'border-amber-400 bg-amber-500 text-black'
+                  : 'border-zinc-700 text-zinc-300 hover:border-red-500'
+            }`}
+          >
+            <Bug className="h-3 w-3" />
+            LOG ({diagLogs.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleConnectMidi()}
+            className={`px-2.5 py-1 border font-bold uppercase flex items-center gap-1.5 transition ${
+              midiDevice && midiDevice !== 'No MIDI device found'
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                : 'border-red-600 bg-red-600/15 text-red-300 hover:bg-red-600 hover:text-white'
+            }`}
+          >
+            <Cable className="h-3.5 w-3.5" />
+            {midiDevice ? `MIDI: ${midiDevice}` : 'CONNECT ROLAND DJ-202'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMidiLearn((v) => !v)}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              showMidiLearn
+                ? 'border-amber-500 bg-amber-500 text-black'
+                : 'border-zinc-700 text-zinc-300 hover:border-red-500'
+            }`}
+          >
+            <Sliders className="h-3 w-3" />
+            MIDI LEARN
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowFxStrip((v) => !v)}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              showFxStrip
+                ? 'border-red-500 bg-red-600 text-white'
+                : 'border-zinc-700 text-zinc-300 hover:border-red-500'
+            }`}
+          >
+            <Sparkles className="h-3 w-3" />
+            FX
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !splitMono;
+              setSplitMono(next);
+              engineRef.current?.setSplitMono(next);
+            }}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              splitMono
+                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300'
+                : 'border-zinc-700 text-zinc-300 hover:border-red-500'
+            }`}
+            title="Toggle Split-Mono (Left=Master, Right=Cue) for 2-Ch Windows WASAPI"
+          >
+            <Volume2 className="h-3 w-3" />
+            {splitMono ? 'SPLIT-MONO' : `${engineRef.current.outputChannels}-CH OUT`}
+          </button>
+
+          <span
+            className={`px-2 py-1 border font-bold flex items-center gap-1 ${
+              isIsolated
+                ? 'border-emerald-600 text-emerald-400'
+                : 'border-rose-600 text-rose-400'
+            }`}
+          >
+            {isIsolated ? <ShieldCheck className="h-3 w-3" /> : <ShieldAlert className="h-3 w-3" />}
+            {isIsolated ? 'SAB OK' : 'NO SAB'}
+          </span>
+
+          {engineReady && (
+            <span className="px-2 py-1 border border-zinc-800 text-zinc-400">
+              {telemetry.sampleRate} Hz
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* Optional MIDI Learn Bar */}
+      {showMidiLearn && (
+        <div className="border-b border-amber-600/70 bg-zinc-950 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-amber-400 mr-1">
+              {learningAction ? `MOVE CONTROL FOR: ${learningAction}` : 'CLICK TARGET THEN MOVE DJ-202:'}
+            </span>
+            {(
+              [
+                'deckA.play',
+                'deckA.platterTouch',
+                'deckA.platterJog',
+                'deckA.volume',
+                'deckB.play',
+                'deckB.platterTouch',
+                'deckB.platterJog',
+                'deckB.volume',
+                'mixer.crossfader',
+              ] as MidiAction[]
+            ).map((act) => (
+              <button
+                key={act}
+                type="button"
+                onClick={() => {
+                  setLearningAction(act);
+                  midiRef.current?.armLearn(act);
+                }}
+                className={`px-1.5 py-0.5 border ${
+                  learningAction === act
+                    ? 'border-amber-400 bg-amber-500 text-black font-bold'
+                    : 'border-zinc-700 text-zinc-300 hover:border-amber-500'
+                }`}
+              >
+                {act}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            {midiLastMsg && <span className="text-zinc-400">LAST: {midiLastMsg}</span>}
+            <button
+              type="button"
+              onClick={() => {
+                midiRef.current?.resetBindings();
+                setLearningAction(null);
+              }}
+              className="px-2 py-0.5 border border-red-700 text-red-400 hover:bg-red-600 hover:text-white"
+            >
+              RESET MAP
+            </button>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="mx-3 mt-2 border border-red-500 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {showDiag && (
+        <div className="mx-3 mt-2 border border-amber-500/70 bg-zinc-950 p-2.5 text-[11px] flex flex-col gap-1 max-h-40 overflow-y-auto">
+          <div className="flex justify-between items-center border-b border-zinc-800 pb-1">
+            <span className="font-bold text-amber-400">RUNTIME DIAGNOSTICS & ERROR LOG</span>
+            <button
+              type="button"
+              onClick={() => setDiagLogs([])}
+              className="text-[10px] text-zinc-400 hover:text-white"
+            >
+              CLEAR
+            </button>
+          </div>
+          {diagLogs.length === 0 ? (
+            <span className="text-emerald-400">No runtime errors detected.</span>
+          ) : (
+            diagLogs.map((log, i) => (
+              <div
+                key={i}
+                className={log.includes('ERROR') ? 'text-red-400' : 'text-zinc-300'}
+              >
+                {log}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Main Workstation */}
+      <main className="flex-1 p-3 flex flex-col gap-3 max-w-[1600px] w-full mx-auto">
+        {/* Top Row: Deck A | Center Mixer | Deck B */}
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_270px_1fr] gap-3 items-stretch">
+          <DeckPanel
+            deckId={0}
+            label="DECK A"
+            accentColor="#ff002b"
+            track={tracks[0]}
+            telemetry={telemetry.decks[0]}
+            sampleRate={telemetry.sampleRate}
+            pitchPct={pitchPct[0]}
+            pitchRange={pitchRange[0]}
+            onLoadFile={handleLoadFile}
+            onTogglePlay={() => {
+              void engineRef.current?.ensureResumed().then(() => {
+                engineRef.current?.togglePlay(0);
+              });
+            }}
+            onCuePress={(pressed) => {
+              void engineRef.current?.ensureResumed().then(() => {
+                engineRef.current?.triggerCue(pressed, 0);
+              });
+            }}
+            onSetCueHere={() => engineRef.current?.setCueHere(0)}
+            onRtz={() => engineRef.current?.seekSeconds(0, 0)}
+            onPitchChange={(pct) => {
+              setPitchPct((p) => [pct, p[1]]);
+              engineRef.current?.setPitch(1 + pct / 100, 0);
+            }}
+            onPitchRangeChange={(r) => {
+              setPitchRange((pr) => [r, pr[1]]);
+              const clamped = Math.max(-r, Math.min(r, pitchPct[0]));
+              setPitchPct((p) => [clamped, p[1]]);
+              engineRef.current?.setPitch(1 + clamped / 100, 0);
+            }}
+            canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
+            onSync={() => handleSyncDeck(0)}
+            onScratchStart={() => engineRef.current?.setScratchTouch(true, 0)}
+            onScratchDelta={(d) => engineRef.current?.addScratchDelta(d, 0)}
+            onScratchEnd={() => engineRef.current?.setScratchTouch(false, 0)}
+          />
+
+          <MixerPanel
+            chA={chA}
+            chB={chB}
+            crossfader={crossfader}
+            xfaderCurve={xfaderCurve}
+            xfaderReverse={xfaderReverse}
+            cueMix={cueMix}
+            masterGain={masterGain}
+            masterPeakL={telemetry.masterPeakL}
+            masterPeakR={telemetry.masterPeakR}
+            onChannelChange={handleChannelChange}
+            onCrossfader={(v) => {
+              setCrossfader(v);
+              engineRef.current?.setCrossfader(v);
+            }}
+            onXfaderCurve={(v) => {
+              setXfaderCurve(v);
+              engineRef.current?.setXfaderCurve(v);
+            }}
+            onXfaderReverse={(rev) => {
+              setXfaderReverse(rev);
+              engineRef.current?.setXfaderReverse(rev);
+            }}
+            onCueMix={(v) => {
+              setCueMix(v);
+              engineRef.current?.setCueMix(v);
+            }}
+            onMasterGain={(v) => {
+              setMasterGain(v);
+              engineRef.current?.setMasterGain(v);
+            }}
+          />
+
+          <DeckPanel
+            deckId={1}
+            label="DECK B"
+            accentColor="#00d8ff"
+            track={tracks[1]}
+            telemetry={telemetry.decks[1]}
+            sampleRate={telemetry.sampleRate}
+            pitchPct={pitchPct[1]}
+            pitchRange={pitchRange[1]}
+            onLoadFile={handleLoadFile}
+            onTogglePlay={() => {
+              void engineRef.current?.ensureResumed().then(() => {
+                engineRef.current?.togglePlay(1);
+              });
+            }}
+            onCuePress={(pressed) => {
+              void engineRef.current?.ensureResumed().then(() => {
+                engineRef.current?.triggerCue(pressed, 1);
+              });
+            }}
+            onSetCueHere={() => engineRef.current?.setCueHere(1)}
+            onRtz={() => engineRef.current?.seekSeconds(0, 1)}
+            onPitchChange={(pct) => {
+              setPitchPct((p) => [p[0], pct]);
+              engineRef.current?.setPitch(1 + pct / 100, 1);
+            }}
+            onPitchRangeChange={(r) => {
+              setPitchRange((pr) => [pr[0], r]);
+              const clamped = Math.max(-r, Math.min(r, pitchPct[1]));
+              setPitchPct((p) => [p[0], clamped]);
+              engineRef.current?.setPitch(1 + clamped / 100, 1);
+            }}
+            canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
+            onSync={() => handleSyncDeck(1)}
+            onScratchStart={() => engineRef.current?.setScratchTouch(true, 1)}
+            onScratchDelta={(d) => engineRef.current?.addScratchDelta(d, 1)}
+            onScratchEnd={() => engineRef.current?.setScratchTouch(false, 1)}
+          />
+        </div>
+
+        {/* Middle: Stacked 60fps RGB Waveforms */}
+        <section className="sob-box p-2 flex flex-col gap-1">
+          <div className="flex items-center justify-between text-[10px] px-1 pb-1">
+            <span className="font-bold tracking-widest text-red-500">
+              RGB WAVEFORMS // LOW(R) MID(G) HIGH(B)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setZoomSec((z) => Math.max(4, z - 2))}
+                className="border border-zinc-800 px-1.5 py-0.5 hover:border-red-500 text-zinc-300"
+                title="Zoom In"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
+              <span className="text-zinc-500">{zoomSec}s</span>
+              <button
+                type="button"
+                onClick={() => setZoomSec((z) => Math.min(40, z + 2))}
+                className="border border-zinc-800 px-1.5 py-0.5 hover:border-red-500 text-zinc-300"
+                title="Zoom Out"
+              >
+                <ZoomOut className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          <RgbWaveformTrack
+            rgbPeaks={tracks[0]?.rgbPeaks ?? null}
+            playheadSec={telemetry.decks[0].playheadSec}
+            durationSec={tracks[0]?.durationSec ?? 0}
+            bpm={tracks[0]?.bpm}
+            firstBeatSec={tracks[0]?.firstBeatSec}
+            deckLabel="A"
+            accentColor="#ff002b"
+            zoomSec={zoomSec}
+            onSeek={(sec) => engineRef.current?.seekSeconds(sec, 0)}
+          />
+          <RgbWaveformTrack
+            rgbPeaks={tracks[1]?.rgbPeaks ?? null}
+            playheadSec={telemetry.decks[1].playheadSec}
+            durationSec={tracks[1]?.durationSec ?? 0}
+            bpm={tracks[1]?.bpm}
+            firstBeatSec={tracks[1]?.firstBeatSec}
+            deckLabel="B"
+            accentColor="#00d8ff"
+            zoomSec={zoomSec}
+            onSeek={(sec) => engineRef.current?.seekSeconds(sec, 1)}
+          />
+        </section>
+
+        {/* Rust DSP FX Rack */}
+        {showFxStrip && (
+          <FxRackPanel
+            target={fxTarget}
+            onTargetChange={setFxTarget}
+            fxState={fxState}
+            onUpdateFx={handleUpdateFx}
+          />
+        )}
+
+        {/* Bottom: Serato-style File Manager / Crate */}
+        <FileManagerCrate
+          tracks={crateTracks}
+          activeDeckATrack={tracks[0]?.name}
+          activeDeckBTrack={tracks[1]?.name}
+          onAddFiles={addFilesToCrate}
+          onLoadToDeck={(t, deck) => void handleLoadFile(t.file, deck)}
+        />
+      </main>
+    </div>
+  );
+}
+
+export default App;

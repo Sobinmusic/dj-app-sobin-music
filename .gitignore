@@ -1,0 +1,11 @@
+# Dependencies & build caches
+web/node_modules/
+web/dist/
+rust-dsp/target/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

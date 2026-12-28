@@ -135,6 +135,50 @@ export class DspEngine {
     }
     /**
      * @param {number} deck_id
+     * @param {Int16Array | number[]} voc_l
+     * @param {Int16Array | number[]} voc_r
+     * @param {Int16Array | number[]} inst_l
+     * @param {Int16Array | number[]} inst_r
+     * @param {Int16Array | number[]} bass_l
+     * @param {Int16Array | number[]} bass_r
+     * @param {Int16Array | number[]} drum_l
+     * @param {Int16Array | number[]} drum_r
+     */
+    load_stems(deck_id, voc_l, voc_r, inst_l, inst_r, bass_l, bass_r, drum_l, drum_r) {
+        const val9 = +deck_id;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7;
+        try {
+            ptr0 = passArray16ToWasm0(voc_l, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray16ToWasm0(voc_r, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray16ToWasm0(inst_l, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray16ToWasm0(inst_r, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passArray16ToWasm0(bass_l, wasm.__wbindgen_malloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passArray16ToWasm0(bass_r, wasm.__wbindgen_malloc);
+            len5 = WASM_VECTOR_LEN;
+            ptr6 = passArray16ToWasm0(drum_l, wasm.__wbindgen_malloc);
+            len6 = WASM_VECTOR_LEN;
+            ptr7 = passArray16ToWasm0(drum_r, wasm.__wbindgen_malloc);
+            len7 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 2, 2); }
+            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 2, 2); }
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 2, 2); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 2, 2); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 2, 2); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 2, 2); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 2, 2); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 2, 2); }
+            throw e;
+        }
+        wasm.dspengine_load_stems(this.__wbg_ptr, val9, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7);
+    }
+    /**
+     * @param {number} deck_id
      * @param {Float32Array | number[]} left
      * @param {Float32Array | number[]} right
      */
@@ -322,12 +366,27 @@ function getStringFromWasm0(ptr, len) {
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
 }
 
+let cachedUint16ArrayMemory0 = null;
+function getUint16ArrayMemory0() {
+    if (cachedUint16ArrayMemory0 === null || cachedUint16ArrayMemory0.byteLength === 0) {
+        cachedUint16ArrayMemory0 = new Uint16Array(wasm.memory.buffer);
+    }
+    return cachedUint16ArrayMemory0;
+}
+
 let cachedUint8ArrayMemory0 = null;
 function getUint8ArrayMemory0() {
     if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function passArray16ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 2, 2) >>> 0;
+    getUint16ArrayMemory0().set(arg, ptr / 2);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArrayF32ToWasm0(arg, malloc) {
@@ -359,6 +418,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedFloat32ArrayMemory0 = null;
+    cachedUint16ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

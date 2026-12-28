@@ -22,6 +22,17 @@ interface DeckPanelProps {
   onPitchRangeChange: (r: 8 | 16 | 50) => void;
   onSync: () => void;
   canSync: boolean;
+  stemsReady: boolean;
+  stemsProgress: string | null;
+  stemEnabled: [boolean, boolean, boolean, boolean];
+  onPrepareStems: () => void;
+  onToggleStem: (idx: number) => void;
+  onStemPreset: (preset: 'acapella' | 'instrumental' | 'voc_echo' | 'all') => void;
+  activeLoopBeats: number | null;
+  onToggleLoop: (beats: number) => void;
+  hotCues: boolean[];
+  onTriggerHotCue: (slot: number) => void;
+  onClearHotCue: (slot: number) => void;
   onScratchStart: () => void;
   onScratchDelta: (delta: number) => void;
   onScratchEnd: () => void;
@@ -54,6 +65,17 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   onPitchRangeChange,
   onSync,
   canSync,
+  stemsReady,
+  stemsProgress,
+  stemEnabled,
+  onPrepareStems,
+  onToggleStem,
+  onStemPreset,
+  activeLoopBeats,
+  onToggleLoop,
+  hotCues,
+  onTriggerHotCue,
+  onClearHotCue,
   onScratchStart,
   onScratchDelta,
   onScratchEnd,
@@ -210,16 +232,122 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             </button>
           </div>
 
-          {/* 4 Stem / Hot-Cue Pad Preview */}
-          <div className="grid grid-cols-4 gap-1">
-            {['VOC', 'INST', 'BASS', 'DRUM'].map((pad) => (
+          {/* 4-Stem Isolation Pads + Prepare Stems */}
+          <div className="border border-zinc-800 bg-black p-1.5 flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-1 text-[9px]">
               <button
-                key={pad}
                 type="button"
-                title="Stem pads activate in Phase 4"
-                className="py-1.5 text-[9px] font-bold uppercase border border-red-900/60 bg-black text-zinc-400 hover:border-red-500 hover:text-white transition"
+                disabled={!telemetry.trackLoaded || Boolean(stemsProgress)}
+                onClick={onPrepareStems}
+                className={`px-1.5 py-0.5 border font-bold uppercase ${
+                  stemsReady
+                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                    : 'border-red-700 text-red-300 hover:bg-red-600 hover:text-white'
+                } disabled:opacity-35`}
               >
-                {pad}
+                {stemsProgress ? stemsProgress : stemsReady ? 'STEMS READY' : 'PREPARE STEMS'}
+              </button>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  disabled={!stemsReady}
+                  onClick={() => onStemPreset('acapella')}
+                  className="px-1 border border-zinc-800 text-zinc-400 hover:text-white disabled:opacity-30"
+                  title="Instant Acapella (Vocals only)"
+                >
+                  ACAP
+                </button>
+                <button
+                  type="button"
+                  disabled={!stemsReady}
+                  onClick={() => onStemPreset('instrumental')}
+                  className="px-1 border border-zinc-800 text-zinc-400 hover:text-white disabled:opacity-30"
+                  title="Instant Instrumental (Mute Vocals)"
+                >
+                  INST
+                </button>
+                <button
+                  type="button"
+                  disabled={!stemsReady}
+                  onClick={() => onStemPreset('voc_echo')}
+                  className="px-1 border border-zinc-800 text-amber-400 hover:text-white disabled:opacity-30"
+                  title="Vocal Echo Out"
+                >
+                  V.ECHO
+                </button>
+                <button
+                  type="button"
+                  disabled={!stemsReady}
+                  onClick={() => onStemPreset('all')}
+                  className="px-1 border border-zinc-800 text-cyan-400 hover:text-white disabled:opacity-30"
+                  title="Reset all 4 stems ON"
+                >
+                  ALL
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {(['VOC', 'INST', 'BASS', 'DRUM'] as const).map((pad, idx) => (
+                <button
+                  key={pad}
+                  type="button"
+                  disabled={!stemsReady}
+                  onClick={() => onToggleStem(idx)}
+                  className={`py-1 text-[9px] font-bold uppercase border transition disabled:opacity-35 ${
+                    stemsReady && stemEnabled[idx]
+                      ? 'border-red-500 bg-red-600 text-white'
+                      : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-red-600'
+                  }`}
+                >
+                  {pad}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Quantized Auto-Loops (1/2, 1, 2, 4, 8 beats) */}
+          <div className="grid grid-cols-5 gap-1">
+            {[0.5, 1, 2, 4, 8].map((b) => (
+              <button
+                key={b}
+                type="button"
+                disabled={!telemetry.trackLoaded}
+                onClick={() => onToggleLoop(b)}
+                className={`py-1 text-[9px] font-bold border disabled:opacity-35 ${
+                  activeLoopBeats === b
+                    ? 'border-cyan-400 bg-cyan-500 text-black'
+                    : 'border-zinc-800 bg-black text-zinc-400 hover:border-cyan-500'
+                }`}
+                title={`Toggle ${b}-beat quantized Auto-Loop`}
+              >
+                {b === 0.5 ? '1/2' : b}L
+              </button>
+            ))}
+          </div>
+
+          {/* 8 Hot Cue Pads (Click = Set/Jump, Right-Click = Clear) */}
+          <div className="grid grid-cols-4 gap-1">
+            {hotCues.map((isSet, slot) => (
+              <button
+                key={slot}
+                type="button"
+                disabled={!telemetry.trackLoaded}
+                onClick={(e) => {
+                  if (e.shiftKey) onClearHotCue(slot);
+                  else onTriggerHotCue(slot);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onClearHotCue(slot);
+                }}
+                className={`py-1 text-[9px] font-bold border disabled:opacity-35 ${
+                  isSet
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-300'
+                    : 'border-zinc-800 bg-black text-zinc-500 hover:border-amber-500'
+                }`}
+                title={isSet ? `Jump to Hot Cue ${slot + 1} (Right-click to clear)` : `Set Hot Cue ${slot + 1}`}
+              >
+                C{slot + 1}
               </button>
             ))}
           </div>

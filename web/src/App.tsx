@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bug,
   Cable,
+  Cpu,
   Play,
+  Radio,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -13,7 +15,9 @@ import {
 } from 'lucide-react';
 import { DeckId, DjAudioEngine, LoadedTrackInfo } from './audio/audioEngine';
 import { createDemoBeatFile } from './audio/demoTrack';
+import { NativeBridgeClient } from './audio/nativeBridgeClient';
 import { EngineTelemetry } from './audio/sabRingBuffer';
+import { StemExecutionProvider } from './stems/stemSeparator';
 import { DeckPanel } from './components/DeckPanel';
 import { CrateTrack, FileManagerCrate } from './components/FileManagerCrate';
 import { DEFAULT_FX_STATE, DeckFxState, FxRackPanel } from './components/FxRackPanel';
@@ -79,6 +83,31 @@ export function App() {
   const [fxState, setFxState] = useState<DeckFxState>({ ...DEFAULT_FX_STATE });
   const [showDiag, setShowDiag] = useState(false);
   const [diagLogs, setDiagLogs] = useState<string[]>([]);
+
+  // Phase 4: Stems, Auto-Loops, Hot Cues, and Native Bridge
+  const [stemProvider, setStemProvider] = useState<StemExecutionProvider>('webgpu');
+  const [onnxBytes, setOnnxBytes] = useState<ArrayBuffer | null>(null);
+  const [onnxName, setOnnxName] = useState<string | null>(null);
+  const [stemsReady, setStemsReady] = useState<[boolean, boolean]>([false, false]);
+  const [stemsProgress, setStemsProgress] = useState<[string | null, string | null]>([null, null]);
+  const [stemEnabled, setStemEnabled] = useState<
+    [[boolean, boolean, boolean, boolean], [boolean, boolean, boolean, boolean]]
+  >([
+    [true, true, true, true],
+    [true, true, true, true],
+  ]);
+  const [activeLoopBeats, setActiveLoopBeats] = useState<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+  const [hotCues, setHotCues] = useState<[boolean[], boolean[]]>([
+    Array(8).fill(false),
+    Array(8).fill(false),
+  ]);
+
+  const [bridgeEnabled, setBridgeEnabled] = useState(false);
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const bridgeClientRef = useRef<NativeBridgeClient | null>(null);
 
   const pushDiag = useCallback((msg: string) => {
     const ts = new Date().toLocaleTimeString();
@@ -257,6 +286,14 @@ export function App() {
       });
       setEngineReady(true);
       setTracks((prev) => (deckId === 0 ? [info, prev[1]] : [prev[0], info]));
+      setStemsReady((prev) => (deckId === 0 ? [false, prev[1]] : [prev[0], false]));
+      setStemEnabled((prev) =>
+        deckId === 0 ? [[true, true, true, true], prev[1]] : [prev[0], [true, true, true, true]]
+      );
+      setActiveLoopBeats((prev) => (deckId === 0 ? [null, prev[1]] : [prev[0], null]));
+      setHotCues((prev) =>
+        deckId === 0 ? [Array(8).fill(false), prev[1]] : [prev[0], Array(8).fill(false)]
+      );
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -277,6 +314,97 @@ export function App() {
     const neededPct = (neededRatio - 1) * 100;
     engineRef.current?.setPitch(neededRatio, deckId);
     setPitchPct((p) => (deckId === 0 ? [neededPct, p[1]] : [p[0], neededPct]));
+  };
+
+  const handleToggleBridge = () => {
+    if (!bridgeClientRef.current) {
+      bridgeClientRef.current = new NativeBridgeClient((connected, info) => {
+        setBridgeConnected(connected);
+        if (info) pushDiag(`BRIDGE: ${info}`);
+      });
+    }
+    if (bridgeEnabled) {
+      bridgeClientRef.current.disconnect();
+      engineRef.current?.setNativeBridge(null, false);
+      setBridgeEnabled(false);
+      setBridgeConnected(false);
+    } else {
+      bridgeClientRef.current.connect('ws://127.0.0.1:9001');
+      engineRef.current?.setNativeBridge(bridgeClientRef.current, true);
+      setBridgeEnabled(true);
+    }
+  };
+
+  const handlePrepareStems = async (deckId: DeckId) => {
+    try {
+      const label = await engineRef.current!.prepareStemsForDeck(
+        deckId,
+        stemProvider,
+        onnxBytes,
+        (pct, stage) => {
+          setStemsProgress((prev) =>
+            deckId === 0 ? [`${pct}%`, prev[1]] : [prev[0], `${pct}%`]
+          );
+          if (pct === 100) pushDiag(`Deck ${deckId === 0 ? 'A' : 'B'}: ${stage}`);
+        }
+      );
+      setStemsReady((prev) => (deckId === 0 ? [true, prev[1]] : [prev[0], true]));
+      setStemsProgress((prev) => (deckId === 0 ? [null, prev[1]] : [prev[0], null]));
+      pushDiag(`Deck ${deckId === 0 ? 'A' : 'B'} stems ready (${label})`);
+    } catch (err) {
+      setStemsProgress((prev) => (deckId === 0 ? [null, prev[1]] : [prev[0], null]));
+      pushDiag(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleToggleStem = (deckId: DeckId, idx: number) => {
+    setStemEnabled((prev) => {
+      const nextDeck = [...prev[deckId]] as [boolean, boolean, boolean, boolean];
+      nextDeck[idx] = !nextDeck[idx];
+      engineRef.current?.setStemEnable(deckId, idx, nextDeck[idx]);
+      return deckId === 0 ? [nextDeck, prev[1]] : [prev[0], nextDeck];
+    });
+  };
+
+  const handleStemPreset = (
+    deckId: DeckId,
+    preset: 'acapella' | 'instrumental' | 'voc_echo' | 'all'
+  ) => {
+    let next: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+    if (preset === 'acapella') next = [true, false, false, false];
+    else if (preset === 'instrumental') next = [false, true, true, true];
+    else if (preset === 'voc_echo') {
+      next = [false, true, true, true];
+      engineRef.current?.setDubEcho(true, 0.55, 0.65, deckId);
+    }
+    next.forEach((en, idx) => engineRef.current?.setStemEnable(deckId, idx, en));
+    setStemEnabled((prev) => (deckId === 0 ? [next, prev[1]] : [prev[0], next]));
+  };
+
+  const handleToggleLoop = (deckId: DeckId, beats: number) => {
+    setActiveLoopBeats((prev) => {
+      const nextVal = prev[deckId] === beats ? null : beats;
+      engineRef.current?.toggleLoop(deckId, nextVal ?? 0);
+      return deckId === 0 ? [nextVal, prev[1]] : [prev[0], nextVal];
+    });
+  };
+
+  const handleTriggerHotCue = (deckId: DeckId, slot: number) => {
+    engineRef.current?.triggerHotCue(deckId, slot);
+    setHotCues((prev) => {
+      const nextDeck = [...prev[deckId]];
+      nextDeck[slot] = true;
+      return deckId === 0 ? [nextDeck, prev[1]] : [prev[0], nextDeck];
+    });
+  };
+
+  const handleClearHotCue = (deckId: DeckId, slot: number) => {
+    engineRef.current?.clearHotCue(deckId, slot);
+    setHotCues((prev) => {
+      const nextDeck = [...prev[deckId]];
+      nextDeck[slot] = false;
+      return deckId === 0 ? [nextDeck, prev[1]] : [prev[0], nextDeck];
+    });
   };
 
   const handleUpdateFx = (patch: Partial<DeckFxState>) => {
@@ -400,6 +528,58 @@ export function App() {
             <Sliders className="h-3 w-3" />
             MIDI LEARN
           </button>
+
+          <button
+            type="button"
+            onClick={handleToggleBridge}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              bridgeConnected
+                ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                : bridgeEnabled
+                  ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                  : 'border-zinc-700 text-zinc-300 hover:border-red-500'
+            }`}
+            title="Mirror UI controls to local Rust ASIO/WASAPI bridge (ws://127.0.0.1:9001)"
+          >
+            <Radio className="h-3 w-3" />
+            {bridgeConnected ? 'BRIDGE: WS OK' : bridgeEnabled ? 'BRIDGE: CONNECTING' : 'BRIDGE: OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStemProvider((p) => (p === 'webgpu' ? 'wasm' : 'webgpu'))}
+            className="px-2 py-1 border border-zinc-700 text-zinc-300 hover:border-cyan-400 font-bold uppercase flex items-center gap-1"
+            title="Toggle Stem Inference Provider: WebGPU vs CPU (Wasm SIMD)"
+          >
+            <Cpu className="h-3 w-3 text-cyan-400" />
+            EP: {stemProvider.toUpperCase()}
+          </button>
+
+          <label
+            className={`cursor-pointer px-2 py-1 border font-bold uppercase ${
+              onnxName
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                : 'border-zinc-700 text-zinc-400 hover:border-cyan-400'
+            }`}
+            title="Optional: Load a local 4-stem .onnx model for onnxruntime-web"
+          >
+            {onnxName ? `ONNX: ${onnxName.slice(0, 10)}` : '+ ONNX'}
+            <input
+              type="file"
+              accept=".onnx"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  void f.arrayBuffer().then((buf) => {
+                    setOnnxBytes(buf);
+                    setOnnxName(f.name);
+                    pushDiag(`Loaded ONNX model: ${f.name}`);
+                  });
+                }
+              }}
+            />
+          </label>
 
           <button
             type="button"
@@ -578,6 +758,17 @@ export function App() {
             }}
             canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
             onSync={() => handleSyncDeck(0)}
+            stemsReady={stemsReady[0]}
+            stemsProgress={stemsProgress[0]}
+            stemEnabled={stemEnabled[0]}
+            onPrepareStems={() => void handlePrepareStems(0)}
+            onToggleStem={(idx) => handleToggleStem(0, idx)}
+            onStemPreset={(p) => handleStemPreset(0, p)}
+            activeLoopBeats={activeLoopBeats[0]}
+            onToggleLoop={(b) => handleToggleLoop(0, b)}
+            hotCues={hotCues[0]}
+            onTriggerHotCue={(s) => handleTriggerHotCue(0, s)}
+            onClearHotCue={(s) => handleClearHotCue(0, s)}
             onScratchStart={() => engineRef.current?.setScratchTouch(true, 0)}
             onScratchDelta={(d) => engineRef.current?.addScratchDelta(d, 0)}
             onScratchEnd={() => engineRef.current?.setScratchTouch(false, 0)}
@@ -650,6 +841,17 @@ export function App() {
             }}
             canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
             onSync={() => handleSyncDeck(1)}
+            stemsReady={stemsReady[1]}
+            stemsProgress={stemsProgress[1]}
+            stemEnabled={stemEnabled[1]}
+            onPrepareStems={() => void handlePrepareStems(1)}
+            onToggleStem={(idx) => handleToggleStem(1, idx)}
+            onStemPreset={(p) => handleStemPreset(1, p)}
+            activeLoopBeats={activeLoopBeats[1]}
+            onToggleLoop={(b) => handleToggleLoop(1, b)}
+            hotCues={hotCues[1]}
+            onTriggerHotCue={(s) => handleTriggerHotCue(1, s)}
+            onClearHotCue={(s) => handleClearHotCue(1, s)}
             onScratchStart={() => engineRef.current?.setScratchTouch(true, 1)}
             onScratchDelta={(d) => engineRef.current?.addScratchDelta(d, 1)}
             onScratchEnd={() => engineRef.current?.setScratchTouch(false, 1)}

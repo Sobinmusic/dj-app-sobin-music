@@ -46,6 +46,12 @@ pub const CMD_FX_GATER_ACTIVE: i32 = 40;
 pub const CMD_FX_GATER_DIV: i32 = 41;
 pub const CMD_FX_GATER_DEPTH: i32 = 42;
 
+// Stems, Auto-Loops & Hot Cues
+pub const CMD_STEM_ENABLE: i32 = 50; // i_val: (stem_idx << 1) | (enabled ? 1 : 0)
+pub const CMD_TOGGLE_LOOP: i32 = 51; // f_val: beats (0 = exit)
+pub const CMD_HOT_CUE_TRIGGER: i32 = 52; // i_val: slot 0..7
+pub const CMD_HOT_CUE_CLEAR: i32 = 53; // i_val: slot 0..7
+
 #[wasm_bindgen]
 pub struct DspEngine {
     decks: [Deck; 2],
@@ -102,6 +108,25 @@ impl DspEngine {
     pub fn load_track(&mut self, deck_id: i32, left: &[f32], right: &[f32]) {
         if deck_id == 0 || deck_id == 1 {
             self.decks[deck_id as usize].load_track(left, right);
+        }
+    }
+
+    pub fn load_stems(
+        &mut self,
+        deck_id: i32,
+        voc_l: &[i16],
+        voc_r: &[i16],
+        inst_l: &[i16],
+        inst_r: &[i16],
+        bass_l: &[i16],
+        bass_r: &[i16],
+        drum_l: &[i16],
+        drum_r: &[i16],
+    ) {
+        if deck_id == 0 || deck_id == 1 {
+            self.decks[deck_id as usize].load_stems(
+                voc_l, voc_r, inst_l, inst_r, bass_l, bass_r, drum_l, drum_r,
+            );
         }
     }
 
@@ -176,6 +201,17 @@ impl DspEngine {
             CMD_FX_GATER_ACTIVE => fx.gater_active = i_val != 0,
             CMD_FX_GATER_DIV => fx.gater_div = f_val.clamp(0.125, 1.0),
             CMD_FX_GATER_DEPTH => fx.gater_depth = f_val.clamp(0.0, 1.0),
+            CMD_STEM_ENABLE => {
+                let stem_idx = (i_val >> 1) as usize;
+                let enabled = (i_val & 1) != 0;
+                deck.set_stem_enable(stem_idx, enabled);
+            }
+            CMD_TOGGLE_LOOP => {
+                let bpm = fx.bpm as f64;
+                deck.toggle_loop(f_val as f64, bpm);
+            }
+            CMD_HOT_CUE_TRIGGER => deck.trigger_hot_cue(i_val as usize),
+            CMD_HOT_CUE_CLEAR => deck.clear_hot_cue(i_val as usize),
             _ => {}
         }
     }

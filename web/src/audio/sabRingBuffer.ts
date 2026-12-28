@@ -35,6 +35,11 @@ export const CMD_FX_GATER_ACTIVE = 40;
 export const CMD_FX_GATER_DIV = 41;
 export const CMD_FX_GATER_DEPTH = 42;
 
+export const CMD_STEM_ENABLE = 50;
+export const CMD_TOGGLE_LOOP = 51;
+export const CMD_HOT_CUE_TRIGGER = 52;
+export const CMD_HOT_CUE_CLEAR = 53;
+
 // SharedArrayBuffer layout (4352 bytes total):
 // [0..15]   Header i32 (64 bytes)
 // [16..31]  Deck A/B i32 flags (64 bytes)

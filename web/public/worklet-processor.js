@@ -66,6 +66,19 @@ class SobinDjProcessor extends AudioWorkletProcessor {
           }
         }
         this.port.postMessage({ type: 'TRACK_LOADED', deckId: msg.deckId, totalSamples: total });
+      } else if (msg.type === 'LOAD_STEMS' && this.engine) {
+        this.engine.load_stems(
+          msg.deckId,
+          msg.vocL,
+          msg.vocR,
+          msg.instL,
+          msg.instR,
+          msg.bassL,
+          msg.bassR,
+          msg.drumL,
+          msg.drumR
+        );
+        this.port.postMessage({ type: 'STEMS_LOADED', deckId: msg.deckId });
       }
     };
   }

@@ -13,6 +13,8 @@ import {
   CMD_FX_SET_BPM,
   CMD_FX_SLIP_ACTIVE,
   CMD_FX_SLIP_DIV,
+  CMD_HOT_CUE_CLEAR,
+  CMD_HOT_CUE_TRIGGER,
   CMD_PLAY_PAUSE,
   CMD_SCRATCH_DELTA,
   CMD_SCRATCH_TOUCH,
@@ -31,9 +33,13 @@ import {
   CMD_SET_VOLUME,
   CMD_SET_XFADER_CURVE,
   CMD_SET_XFADER_REVERSE,
+  CMD_STEM_ENABLE,
+  CMD_TOGGLE_LOOP,
   EngineTelemetry,
   SabControlBridge,
 } from './sabRingBuffer';
+import { NativeBridgeClient } from './nativeBridgeClient';
+import { prepareTrackStems, StemExecutionProvider } from '../stems/stemSeparator';
 
 export type DeckId = 0 | 1;
 
@@ -70,6 +76,24 @@ export class DjAudioEngine {
   private initPromise: Promise<void> | null = null;
   private ready = false;
   private channelCount = 2;
+  private pcmCache: [
+    { name: string; left: Float32Array; right: Float32Array; sampleRate: number } | null,
+    { name: string; left: Float32Array; right: Float32Array; sampleRate: number } | null,
+  ] = [null, null];
+  private nativeBridge: NativeBridgeClient | null = null;
+  private mirrorToBridge = false;
+
+  public setNativeBridge(client: NativeBridgeClient | null, enabled: boolean): void {
+    this.nativeBridge = client;
+    this.mirrorToBridge = enabled;
+  }
+
+  private pushCmd(cmd: number, deckId = 0, iVal = 0, fVal = 0): void {
+    this.pushCmd(cmd, deckId, iVal, fVal);
+    if (this.mirrorToBridge && this.nativeBridge?.isConnected) {
+      this.nativeBridge.sendControl(cmd, deckId, iVal, fVal);
+    }
+  }
 
   public get isReady(): boolean {
     return this.ready;
@@ -199,9 +223,15 @@ export class DjAudioEngine {
     const leftWorklet = new Float32Array(ch0);
     const rightWorklet = new Float32Array(ch1);
 
-    // Copy for Rust MIR Analysis Web Worker
+    // Copy for Rust MIR Analysis Web Worker & Stem preparation cache
     const leftAnalysis = new Float32Array(ch0);
     const rightAnalysis = new Float32Array(ch1);
+    this.pcmCache[deckId] = {
+      name: file.name,
+      left: new Float32Array(ch0),
+      right: new Float32Array(ch1),
+      sampleRate: audioBuffer.sampleRate,
+    };
 
     await new Promise<void>((resolve) => {
       const onMsg = (e: MessageEvent) => {
@@ -270,96 +300,172 @@ export class DjAudioEngine {
 
   // Deck controls
   public togglePlay(deckId: DeckId): void {
-    this.bridge?.push(CMD_PLAY_PAUSE, deckId, -1, 0);
+    this.pushCmd(CMD_PLAY_PAUSE, deckId, -1, 0);
   }
   public setPlaying(playing: boolean, deckId: DeckId): void {
-    this.bridge?.push(CMD_PLAY_PAUSE, deckId, playing ? 1 : 0, 0);
+    this.pushCmd(CMD_PLAY_PAUSE, deckId, playing ? 1 : 0, 0);
   }
   public setScratchTouch(active: boolean, deckId: DeckId): void {
-    this.bridge?.push(CMD_SCRATCH_TOUCH, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_SCRATCH_TOUCH, deckId, active ? 1 : 0, 0);
   }
   public addScratchDelta(deltaSamples: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SCRATCH_DELTA, deckId, 0, deltaSamples);
+    this.pushCmd(CMD_SCRATCH_DELTA, deckId, 0, deltaSamples);
   }
   public setPitch(ratio: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_PITCH, deckId, 0, ratio);
+    this.pushCmd(CMD_SET_PITCH, deckId, 0, ratio);
   }
   public setGain(gain: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_GAIN, deckId, 0, gain);
+    this.pushCmd(CMD_SET_GAIN, deckId, 0, gain);
   }
   public setVolume(vol: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_VOLUME, deckId, 0, vol);
+    this.pushCmd(CMD_SET_VOLUME, deckId, 0, vol);
   }
   public setEqLow(val: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_EQ_LOW, deckId, 0, val);
+    this.pushCmd(CMD_SET_EQ_LOW, deckId, 0, val);
   }
   public setEqMid(val: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_EQ_MID, deckId, 0, val);
+    this.pushCmd(CMD_SET_EQ_MID, deckId, 0, val);
   }
   public setEqHigh(val: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_EQ_HIGH, deckId, 0, val);
+    this.pushCmd(CMD_SET_EQ_HIGH, deckId, 0, val);
   }
   public setCueEnable(enabled: boolean, deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_CUE_ENABLE, deckId, enabled ? 1 : 0, 0);
+    this.pushCmd(CMD_SET_CUE_ENABLE, deckId, enabled ? 1 : 0, 0);
   }
   public seekSeconds(seconds: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_SEEK_SECONDS, deckId, 0, seconds);
+    this.pushCmd(CMD_SEEK_SECONDS, deckId, 0, seconds);
   }
   public triggerCue(pressed: boolean, deckId: DeckId): void {
-    this.bridge?.push(CMD_CUE_PRESS, deckId, pressed ? 1 : 0, 0);
+    this.pushCmd(CMD_CUE_PRESS, deckId, pressed ? 1 : 0, 0);
   }
   public setCueHere(deckId: DeckId): void {
-    this.bridge?.push(CMD_SET_CUE_HERE, deckId, 0, 0);
+    this.pushCmd(CMD_SET_CUE_HERE, deckId, 0, 0);
   }
 
   // Mixer controls
   public setCrossfader(val: number): void {
-    this.bridge?.push(CMD_SET_CROSSFADER, 0, 0, val);
+    this.pushCmd(CMD_SET_CROSSFADER, 0, 0, val);
   }
   public setXfaderCurve(curve: number): void {
-    this.bridge?.push(CMD_SET_XFADER_CURVE, 0, 0, curve);
+    this.pushCmd(CMD_SET_XFADER_CURVE, 0, 0, curve);
   }
   public setXfaderReverse(reverse: boolean): void {
-    this.bridge?.push(CMD_SET_XFADER_REVERSE, 0, reverse ? 1 : 0, 0);
+    this.pushCmd(CMD_SET_XFADER_REVERSE, 0, reverse ? 1 : 0, 0);
   }
   public setCueMix(mix: number): void {
-    this.bridge?.push(CMD_SET_CUE_MIX, 0, 0, mix);
+    this.pushCmd(CMD_SET_CUE_MIX, 0, 0, mix);
   }
   public setMasterGain(gain: number): void {
-    this.bridge?.push(CMD_SET_MASTER_GAIN, 0, 0, gain);
+    this.pushCmd(CMD_SET_MASTER_GAIN, 0, 0, gain);
   }
   public setSplitMono(enabled: boolean): void {
-    this.bridge?.push(CMD_SET_SPLIT_MONO, 0, enabled ? 1 : 0, 0);
+    this.pushCmd(CMD_SET_SPLIT_MONO, 0, enabled ? 1 : 0, 0);
   }
 
   // Rust FX Rack controls
   public setFxBpm(bpm: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_SET_BPM, deckId, 0, bpm);
+    this.pushCmd(CMD_FX_SET_BPM, deckId, 0, bpm);
   }
   public setSlipRoll(active: boolean, div: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_SLIP_DIV, deckId, 0, div);
-    this.bridge?.push(CMD_FX_SLIP_ACTIVE, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_FX_SLIP_DIV, deckId, 0, div);
+    this.pushCmd(CMD_FX_SLIP_ACTIVE, deckId, active ? 1 : 0, 0);
   }
   public setVinylBrake(active: boolean, durationSec: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_BRAKE_DUR, deckId, 0, durationSec);
-    this.bridge?.push(CMD_FX_BRAKE_ACTIVE, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_FX_BRAKE_DUR, deckId, 0, durationSec);
+    this.pushCmd(CMD_FX_BRAKE_ACTIVE, deckId, active ? 1 : 0, 0);
   }
   public setDubEcho(active: boolean, wet: number, feedback: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_ECHO_WET, deckId, 0, wet);
-    this.bridge?.push(CMD_FX_ECHO_FEEDBACK, deckId, 0, feedback);
-    this.bridge?.push(CMD_FX_ECHO_ACTIVE, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_FX_ECHO_WET, deckId, 0, wet);
+    this.pushCmd(CMD_FX_ECHO_FEEDBACK, deckId, 0, feedback);
+    this.pushCmd(CMD_FX_ECHO_ACTIVE, deckId, active ? 1 : 0, 0);
   }
   public setBitcrushSvf(active: boolean, macro: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_CRUSH_MACRO, deckId, 0, macro);
-    this.bridge?.push(CMD_FX_CRUSH_ACTIVE, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_FX_CRUSH_MACRO, deckId, 0, macro);
+    this.pushCmd(CMD_FX_CRUSH_ACTIVE, deckId, active ? 1 : 0, 0);
   }
   public setGater(active: boolean, div: number, depth: number, deckId: DeckId): void {
-    this.bridge?.push(CMD_FX_GATER_DIV, deckId, 0, div);
-    this.bridge?.push(CMD_FX_GATER_DEPTH, deckId, 0, depth);
-    this.bridge?.push(CMD_FX_GATER_ACTIVE, deckId, active ? 1 : 0, 0);
+    this.pushCmd(CMD_FX_GATER_DIV, deckId, 0, div);
+    this.pushCmd(CMD_FX_GATER_DEPTH, deckId, 0, depth);
+    this.pushCmd(CMD_FX_GATER_ACTIVE, deckId, active ? 1 : 0, 0);
   }
 
   public readTelemetry(): EngineTelemetry | null {
     return this.bridge ? this.bridge.readTelemetry() : null;
+  }
+
+  public async prepareStemsForDeck(
+    deckId: DeckId,
+    provider: StemExecutionProvider,
+    onnxModelBytes?: ArrayBuffer | null,
+    onProgress?: (pct: number, stage: string) => void
+  ): Promise<string> {
+    const cached = this.pcmCache[deckId];
+    if (!cached || !this.worklet) {
+      throw new Error('Load a track on this deck before preparing stems');
+    }
+
+    const stems = await prepareTrackStems({
+      trackKey: `${cached.name}:${cached.left.length}`,
+      left: cached.left,
+      right: cached.right,
+      sampleRate: cached.sampleRate,
+      provider,
+      onnxModelBytes,
+      onProgress,
+    });
+
+    await new Promise<void>((resolve) => {
+      const onMsg = (e: MessageEvent) => {
+        if (e.data?.type === 'STEMS_LOADED' && e.data.deckId === deckId) {
+          this.worklet!.port.removeEventListener('message', onMsg);
+          resolve();
+        }
+      };
+      this.worklet!.port.addEventListener('message', onMsg);
+      this.worklet!.port.start();
+      this.worklet!.port.postMessage(
+        {
+          type: 'LOAD_STEMS',
+          deckId,
+          vocL: stems.vocL,
+          vocR: stems.vocR,
+          instL: stems.instL,
+          instR: stems.instR,
+          bassL: stems.bassL,
+          bassR: stems.bassR,
+          drumL: stems.drumL,
+          drumR: stems.drumR,
+        },
+        [
+          stems.vocL.buffer,
+          stems.vocR.buffer,
+          stems.instL.buffer,
+          stems.instR.buffer,
+          stems.bassL.buffer,
+          stems.bassR.buffer,
+          stems.drumL.buffer,
+          stems.drumR.buffer,
+        ]
+      );
+    });
+
+    return stems.providerLabel;
+  }
+
+  public setStemEnable(deckId: DeckId, stemIdx: number, enabled: boolean): void {
+    const packed = ((stemIdx & 3) << 1) | (enabled ? 1 : 0);
+    this.pushCmd(CMD_STEM_ENABLE, deckId, packed, 0);
+  }
+
+  public toggleLoop(deckId: DeckId, beats: number): void {
+    this.pushCmd(CMD_TOGGLE_LOOP, deckId, 0, beats);
+  }
+
+  public triggerHotCue(deckId: DeckId, slot: number): void {
+    this.pushCmd(CMD_HOT_CUE_TRIGGER, deckId, slot, 0);
+  }
+
+  public clearHotCue(deckId: DeckId, slot: number): void {
+    this.pushCmd(CMD_HOT_CUE_CLEAR, deckId, slot, 0);
   }
 }

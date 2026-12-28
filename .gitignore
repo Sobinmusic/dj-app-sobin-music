@@ -1,7 +1,7 @@
 # Dependencies & build caches
 web/node_modules/
 web/dist/
-rust-dsp/target/
+**/target/
 
 # OS & editor files
 .DS_Store

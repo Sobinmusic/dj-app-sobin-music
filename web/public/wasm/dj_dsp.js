@@ -251,7 +251,8 @@ export class DspEngine {
 if (Symbol.dispose) DspEngine.prototype[Symbol.dispose] = DspEngine.prototype.free;
 
 /**
- * Runs STFT-based BPM, first-downbeat, Camelot key, and 3-band RGB waveform analysis in Rust/Wasm.
+ * Runs STFT-based BPM (bass-weighted flux + multi-harmonic comb autocorrelation),
+ * first-downbeat phase, tonal Camelot key, and 3-band RGB waveform analysis in Rust/Wasm.
  * @param {Float32Array | number[]} left
  * @param {Float32Array | number[]} right
  * @param {number} sample_rate

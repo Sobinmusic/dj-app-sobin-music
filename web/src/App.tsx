@@ -159,21 +159,20 @@ export function App() {
       onGain: (deck, val) => handleChannelChange(deck, { gain: val }),
       onPlatterTouch: (deck, touched) => engineRef.current?.setScratchTouch(touched, deck),
       onPlatterJog: (deck, ticks) => {
-        // ~180 samples per DJ-202 jog tick
         const sr = engineRef.current?.sampleRate ?? 48000;
         engineRef.current?.addScratchDelta(ticks * (sr / 260), deck);
       },
       onCrossfader: (val) => {
-        setCrossfader(val);
         engineRef.current?.setCrossfader(val);
+        setCrossfader(val);
       },
       onCueMix: (val) => {
-        setCueMix(val);
         engineRef.current?.setCueMix(val);
+        setCueMix(val);
       },
       onMasterGain: (val) => {
-        setMasterGain(val);
         engineRef.current?.setMasterGain(val);
+        setMasterGain(val);
       },
       onLastMessage: (msg) => {
         setMidiLastMsg(msg);
@@ -183,13 +182,20 @@ export function App() {
     midiRef.current = midi;
   }, [handleChannelChange]);
 
-  // 60fps telemetry + bidirectional DJ-202 LED feedback
+  // Throttled UI telemetry (~20fps when idle/playing, instant on state change) + 25fps DJ-202 LED feedback
   useEffect(() => {
     let rafId = 0;
-    const tick = () => {
+    let lastUiUpdate = 0;
+    let prevFlags = '';
+    const tick = (now: number) => {
       const t = engineRef.current?.readTelemetry();
       if (t) {
-        setTelemetry(t);
+        const flags = `${t.decks[0].isPlaying}${t.decks[0].isScratching}${t.decks[0].trackLoaded}${t.decks[1].isPlaying}${t.decks[1].isScratching}${t.decks[1].trackLoaded}`;
+        if (flags !== prevFlags || now - lastUiUpdate >= 45) {
+          prevFlags = flags;
+          lastUiUpdate = now;
+          setTelemetry(t);
+        }
         midiRef.current?.syncLeds({
           deckAPlaying: t.decks[0].isPlaying,
           deckBPlaying: t.decks[1].isPlaying,
@@ -440,6 +446,9 @@ export function App() {
           {engineReady && (
             <span className="px-2 py-1 border border-zinc-800 text-zinc-400">
               {telemetry.sampleRate} Hz
+              {engineRef.current.getLatencyMs() !== null
+                ? ` · ${engineRef.current.getLatencyMs()!.toFixed(1)}ms`
+                : ''}
             </span>
           )}
         </div>

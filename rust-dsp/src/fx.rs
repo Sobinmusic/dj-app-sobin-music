@@ -19,9 +19,17 @@ impl SvfStage {
         self.low += f * self.band;
         let high = input - self.low - q_inv * self.band;
         self.band += f * high;
-        // Soft-limit state for stability at high resonance
-        self.band = self.band.clamp(-4.0, 4.0);
-        self.low = self.low.clamp(-4.0, 4.0);
+        // Soft-limit & flush denormals for stability at high resonance / silent tails
+        if self.band.abs() < 1e-18 {
+            self.band = 0.0;
+        } else {
+            self.band = self.band.clamp(-4.0, 4.0);
+        }
+        if self.low.abs() < 1e-18 {
+            self.low = 0.0;
+        } else {
+            self.low = self.low.clamp(-4.0, 4.0);
+        }
         self.low
     }
 }

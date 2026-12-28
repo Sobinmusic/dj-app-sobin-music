@@ -83,6 +83,14 @@ export class DjAudioEngine {
     return this.channelCount;
   }
 
+  public getLatencyMs(): number | null {
+    if (!this.ctx) return null;
+    const base = this.ctx.baseLatency ?? 0;
+    const out = (this.ctx as AudioContext & { outputLatency?: number }).outputLatency ?? 0;
+    const total = (base + out) * 1000;
+    return total > 0 ? total : base * 1000;
+  }
+
   private getAnalysisWorker(): Worker {
     if (!this.analysisWorker) {
       this.analysisWorker = new Worker('/analysis-worker.js', { type: 'module' });
@@ -108,8 +116,7 @@ export class DjAudioEngine {
   }
 
   private async _doInit(): Promise<void> {
-
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    const ctx = new AudioContext({ latencyHint: 0 });
     this.ctx = ctx;
 
     const maxCh = ctx.destination.maxChannelCount || 2;

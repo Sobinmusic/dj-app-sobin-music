@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FolderOpen, Music, Plus, Search } from 'lucide-react';
+import { FolderOpen, Music, Plus, Search, Trash2 } from 'lucide-react';
 import { DeckId } from '../audio/audioEngine';
 
 export interface CrateTrack {
@@ -17,6 +17,7 @@ interface FileManagerCrateProps {
   activeDeckBTrack?: string;
   onAddFiles: (files: File[]) => void;
   onLoadToDeck: (track: CrateTrack, deck: DeckId) => void;
+  onDeleteTrack: (track: CrateTrack) => void;
 }
 
 const AUDIO_EXT_RE = /\.(mp3|wav|flac|ogg|m4a|aac|webm)$/i;
@@ -27,6 +28,7 @@ export const FileManagerCrate: React.FC<FileManagerCrateProps> = ({
   activeDeckBTrack,
   onAddFiles,
   onLoadToDeck,
+  onDeleteTrack,
 }) => {
   const [search, setSearch] = useState('');
   const [crateFilter, setCrateFilter] = useState<'ALL' | 'MP3' | 'LOSSLESS'>('ALL');
@@ -73,6 +75,9 @@ export const FileManagerCrate: React.FC<FileManagerCrateProps> = ({
         <div className="flex items-center gap-2">
           <span className="text-xs font-bold tracking-widest text-red-500">CRATE // FILE MANAGER</span>
           <span className="text-[11px] text-zinc-500">({filtered.length} tracks)</span>
+          <span className="px-1.5 py-0.5 border border-emerald-700/60 bg-emerald-950/20 text-[9px] text-emerald-400">
+            SAVED LOCALLY
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -204,6 +209,14 @@ export const FileManagerCrate: React.FC<FileManagerCrateProps> = ({
                             }`}
                           >
                             LOAD B
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTrack(t)}
+                            className="p-1 border border-zinc-800 text-zinc-500 hover:border-red-600 hover:text-red-400"
+                            title="Remove track from saved library"
+                          >
+                            <Trash2 className="h-3 w-3" />
                           </button>
                         </div>
                       </td>

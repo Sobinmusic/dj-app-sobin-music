@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { FolderOpen, Pause, Play, RotateCcw } from 'lucide-react';
 import { DeckId, LoadedTrackInfo } from '../audio/audioEngine';
 import { DeckTelemetry } from '../audio/sabRingBuffer';
@@ -22,6 +22,7 @@ interface DeckPanelProps {
   onPitchRangeChange: (r: 8 | 16 | 50) => void;
   onSync: () => void;
   canSync: boolean;
+  onEditBpm: (newBpm: number) => void;
   stemsReady: boolean;
   stemsProgress: string | null;
   stemEnabled: [boolean, boolean, boolean, boolean];
@@ -65,6 +66,7 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   onPitchRangeChange,
   onSync,
   canSync,
+  onEditBpm,
   stemsReady,
   stemsProgress,
   stemEnabled,
@@ -83,6 +85,18 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
   const isDeckB = deckId === 1;
   const peakPct = Math.min(100, Math.round(Math.max(telemetry.peakL, telemetry.peakR) * 100));
   const liveBpm = track?.bpm ? track.bpm * (1 + pitchPct / 100) : null;
+  const [editingBpm, setEditingBpm] = useState(false);
+  const [bpmDraft, setBpmDraft] = useState('');
+
+  const commitBpm = () => {
+    const val = parseFloat(bpmDraft);
+    if (Number.isFinite(val) && val >= 40 && val <= 240) {
+      // Store unpitched base BPM so current pitchPct scales from it accurately
+      const baseBpm = val / (1 + pitchPct / 100);
+      onEditBpm(Math.round(baseBpm * 10) / 10);
+    }
+    setEditingBpm(false);
+  };
 
   return (
     <div
@@ -131,15 +145,67 @@ export const DeckPanel: React.FC<DeckPanelProps> = ({
             / {track ? formatTime(track.durationSec) : '00:00.0'}
           </span>
         </div>
-        <div className="flex items-center gap-2.5 text-[11px]">
+        <div className="flex items-center gap-2 text-[11px]">
           {track?.camelot && (
             <span className="px-1.5 py-0.5 border border-cyan-500/60 bg-cyan-950/30 text-cyan-300 font-bold">
               {track.camelot}
             </span>
           )}
-          <span className="font-bold text-white">
-            {liveBpm ? `${liveBpm.toFixed(1)} BPM` : track ? 'ANALYZING…' : '— BPM'}
-          </span>
+          {editingBpm && track ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitBpm();
+              }}
+              className="flex items-center gap-1"
+            >
+              <input
+                type="number"
+                step="0.1"
+                min="40"
+                max="240"
+                autoFocus
+                value={bpmDraft}
+                onChange={(e) => setBpmDraft(e.target.value)}
+                onBlur={commitBpm}
+                className="w-16 bg-zinc-950 border border-cyan-400 px-1 py-0.5 text-[11px] text-white outline-none"
+              />
+            </form>
+          ) : (
+            <button
+              type="button"
+              disabled={!track}
+              onClick={() => {
+                if (!track) return;
+                setBpmDraft((liveBpm ?? track.bpm ?? 120).toFixed(1));
+                setEditingBpm(true);
+              }}
+              className="font-bold text-white hover:text-cyan-300 underline decoration-dotted decoration-zinc-600 disabled:no-underline"
+              title="Click to type exact BPM"
+            >
+              {liveBpm ? `${liveBpm.toFixed(1)} BPM` : track ? 'SET BPM' : '— BPM'}
+            </button>
+          )}
+          {track?.bpm && (
+            <div className="flex gap-0.5">
+              <button
+                type="button"
+                onClick={() => onEditBpm(Math.max(40, Math.round((track.bpm! / 2) * 10) / 10))}
+                className="px-1 border border-zinc-800 text-[9px] text-zinc-400 hover:border-cyan-400 hover:text-white"
+                title="Halve BPM (÷2)"
+              >
+                ÷2
+              </button>
+              <button
+                type="button"
+                onClick={() => onEditBpm(Math.min(240, Math.round(track.bpm! * 2 * 10) / 10))}
+                className="px-1 border border-zinc-800 text-[9px] text-zinc-400 hover:border-cyan-400 hover:text-white"
+                title="Double BPM (×2)"
+              >
+                ×2
+              </button>
+            </div>
+          )}
           <button
             type="button"
             disabled={!canSync}

@@ -24,6 +24,13 @@ import { DEFAULT_FX_STATE, DeckFxState, FxRackPanel } from './components/FxRackP
 import { ChannelMixerState, MixerPanel } from './components/MixerPanel';
 import { RgbWaveformTrack } from './components/RgbWaveformTrack';
 import { MidiAction, RolandDj202Midi } from './midi/rolandDj202';
+import {
+  deleteCrateTrack,
+  loadAllCrateTracks,
+  makeTrackId,
+  saveCrateTrack,
+  updateCrateTrackMeta,
+} from './storage/crateDb';
 
 const DEFAULT_CH_STATE: ChannelMixerState = {
   gain: 1.0,
@@ -60,6 +67,25 @@ export function App() {
     null,
   ]);
   const [crateTracks, setCrateTracks] = useState<CrateTrack[]>([]);
+  const crateTracksRef = useRef<CrateTrack[]>([]);
+  crateTracksRef.current = crateTracks;
+
+  // Load persisted audio files from IndexedDB on startup
+  useEffect(() => {
+    void loadAllCrateTracks().then((rows) => {
+      if (rows.length === 0) return;
+      setCrateTracks(
+        rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          sizeBytes: r.sizeBytes,
+          file: new File([r.blob], r.name, { type: r.mimeType || 'audio/wav' }),
+          bpm: r.bpm,
+          camelot: r.camelot,
+        }))
+      );
+    });
+  }, []);
 
   const [pitchPct, setPitchPct] = useState<[number, number]>([0, 0]);
   const [pitchRange, setPitchRange] = useState<[8 | 16 | 50, 8 | 16 | 50]>([8, 8]);
@@ -242,17 +268,25 @@ export function App() {
 
   const addFilesToCrate = (files: File[]) => {
     setCrateTracks((prev) => {
-      const existing = new Set(prev.map((p) => `${p.name}:${p.sizeBytes}`));
+      const existing = new Set(prev.map((p) => p.id));
       const next = [...prev];
       for (const f of files) {
-        const sig = `${f.name}:${f.size}`;
-        if (!existing.has(sig)) {
-          existing.add(sig);
+        const id = makeTrackId(f.name, f.size);
+        if (!existing.has(id)) {
+          existing.add(id);
           next.push({
-            id: `${sig}:${Math.random().toString(36).slice(2, 7)}`,
+            id,
             name: f.name,
             sizeBytes: f.size,
             file: f,
+          });
+          void saveCrateTrack({
+            id,
+            name: f.name,
+            sizeBytes: f.size,
+            mimeType: f.type || 'audio/mpeg',
+            blob: f,
+            addedAt: Date.now(),
           });
         }
       }
@@ -260,17 +294,28 @@ export function App() {
     });
   };
 
+  const handleDeleteCrateTrack = (track: CrateTrack) => {
+    setCrateTracks((prev) => prev.filter((t) => t.id !== track.id));
+    void deleteCrateTrack(track.id);
+  };
+
   const handleLoadFile = async (file: File, deckId: DeckId): Promise<boolean> => {
     setErrorMsg(null);
     addFilesToCrate([file]);
+    const trackId = makeTrackId(file.name, file.size);
+    const savedMeta = crateTracksRef.current.find((t) => t.id === trackId);
     try {
       const info = await engineRef.current!.loadFile(file, deckId, (analysis) => {
+        const finalBpm = savedMeta?.bpm ?? analysis.bpm;
+        if (savedMeta?.bpm) {
+          engineRef.current?.setFxBpm(savedMeta.bpm, deckId);
+        }
         setTracks((prev) => {
           const cur = prev[deckId];
           if (!cur || cur.name !== file.name) return prev;
           const updated: LoadedTrackInfo = {
             ...cur,
-            bpm: analysis.bpm,
+            bpm: finalBpm,
             firstBeatSec: analysis.firstBeatSec,
             camelot: analysis.camelot,
             keyName: analysis.keyName,
@@ -280,9 +325,14 @@ export function App() {
         });
         setCrateTracks((prev) =>
           prev.map((ct) =>
-            ct.name === file.name ? { ...ct, bpm: analysis.bpm, camelot: analysis.camelot } : ct
+            ct.id === trackId ? { ...ct, bpm: finalBpm, camelot: analysis.camelot } : ct
           )
         );
+        void updateCrateTrackMeta(trackId, {
+          bpm: finalBpm,
+          camelot: analysis.camelot,
+          firstBeatSec: analysis.firstBeatSec,
+        });
       });
       setEngineReady(true);
       setTracks((prev) => (deckId === 0 ? [info, prev[1]] : [prev[0], info]));
@@ -314,6 +364,27 @@ export function App() {
     const neededPct = (neededRatio - 1) * 100;
     engineRef.current?.setPitch(neededRatio, deckId);
     setPitchPct((p) => (deckId === 0 ? [neededPct, p[1]] : [p[0], neededPct]));
+  };
+
+  const handleEditBpm = (deckId: DeckId, newBpm: number) => {
+    const t = tracks[deckId];
+    if (!t) return;
+    engineRef.current?.setFxBpm(newBpm, deckId);
+    setTracks((prev) => {
+      const cur = prev[deckId];
+      if (!cur) return prev;
+      const updated = { ...cur, bpm: newBpm };
+      return deckId === 0 ? [updated, prev[1]] : [prev[0], updated];
+    });
+    setCrateTracks((prev) =>
+      prev.map((ct) => {
+        if (ct.name === t.name) {
+          void updateCrateTrackMeta(ct.id, { bpm: newBpm });
+          return { ...ct, bpm: newBpm };
+        }
+        return ct;
+      })
+    );
   };
 
   const handleToggleBridge = () => {
@@ -758,6 +829,7 @@ export function App() {
             }}
             canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
             onSync={() => handleSyncDeck(0)}
+            onEditBpm={(bpm) => handleEditBpm(0, bpm)}
             stemsReady={stemsReady[0]}
             stemsProgress={stemsProgress[0]}
             stemEnabled={stemEnabled[0]}
@@ -841,6 +913,7 @@ export function App() {
             }}
             canSync={Boolean(tracks[0]?.bpm && tracks[1]?.bpm)}
             onSync={() => handleSyncDeck(1)}
+            onEditBpm={(bpm) => handleEditBpm(1, bpm)}
             stemsReady={stemsReady[1]}
             stemsProgress={stemsProgress[1]}
             stemEnabled={stemEnabled[1]}
@@ -926,6 +999,7 @@ export function App() {
           activeDeckBTrack={tracks[1]?.name}
           onAddFiles={addFilesToCrate}
           onLoadToDeck={(t, deck) => void handleLoadFile(t.file, deck)}
+          onDeleteTrack={handleDeleteCrateTrack}
         />
       </main>
     </div>

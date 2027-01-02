@@ -53,22 +53,38 @@ export const FxRackPanel: React.FC<FxRackPanelProps> = ({
           <span className="text-[10px] text-zinc-500">ZERO-ALLOCATION AUDIO THREAD</span>
         </div>
 
-        <div className="flex items-center gap-1 text-[10px]">
-          <span className="text-zinc-400 mr-1">ASSIGN:</span>
-          {(['A', 'B', 'AB'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => onTargetChange(t)}
-              className={`px-2 py-0.5 border font-bold ${
-                target === t
-                  ? 'border-red-500 bg-red-600 text-white'
-                  : 'border-zinc-800 text-zinc-400 hover:border-red-600'
-              }`}
-            >
-              {t === 'AB' ? 'A + B' : `DECK ${t}`}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-3 text-[10px]">
+          <div className="flex items-center gap-1.5 bg-black border border-zinc-800 px-2 py-0.5">
+            <span className="text-amber-400 font-bold" title="FX Gain / Wet Send (DJ-202 FX Knob 1)">
+              FX GAIN {Math.round(fxState.echoWet * 100)}%
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={fxState.echoWet}
+              onChange={(e) => onUpdateFx({ echoWet: parseFloat(e.target.value) })}
+              className="dj-slider h-1.5 w-20"
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="text-zinc-400 mr-1">ASSIGN:</span>
+            {(['A', 'B', 'AB'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => onTargetChange(t)}
+                className={`px-2 py-0.5 border font-bold ${
+                  target === t
+                    ? 'border-red-500 bg-red-600 text-white'
+                    : 'border-zinc-800 text-zinc-400 hover:border-red-600'
+                }`}
+              >
+                {t === 'AB' ? 'A + B' : `DECK ${t}`}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

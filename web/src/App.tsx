@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DeckId, DjAudioEngine, LoadedTrackInfo } from './audio/audioEngine';
 import { createDemoBeatFile } from './audio/demoTrack';
+import { triggerDrumVoice } from './audio/drumSynth';
 import { NativeBridgeClient } from './audio/nativeBridgeClient';
 import { EngineTelemetry } from './audio/sabRingBuffer';
 import { StemExecutionProvider } from './stems/stemSeparator';
@@ -23,7 +24,13 @@ import { CrateTrack, FileManagerCrate } from './components/FileManagerCrate';
 import { DEFAULT_FX_STATE, DeckFxState, FxRackPanel } from './components/FxRackPanel';
 import { ChannelMixerState, MixerPanel } from './components/MixerPanel';
 import { RgbWaveformTrack } from './components/RgbWaveformTrack';
-import { MidiAction, RolandDj202Midi } from './midi/rolandDj202';
+import { SEQ_PRESETS, SeqGrid, SequencerPanel } from './components/SequencerPanel';
+import {
+  MIDI_LEARN_GROUPS,
+  MidiAction,
+  MidiHandlerCallbacks,
+  RolandDj202Midi,
+} from './midi/rolandDj202';
 import {
   deleteCrateTrack,
   loadAllCrateTracks,
@@ -37,6 +44,7 @@ const DEFAULT_CH_STATE: ChannelMixerState = {
   eqHigh: 1.0,
   eqMid: 1.0,
   eqLow: 1.0,
+  filter: 0.0,
   volume: 1.0,
   cueEnable: false,
 };
@@ -105,8 +113,27 @@ export function App() {
   const [splitMono, setSplitMono] = useState(false);
   const [zoomSec, setZoomSec] = useState(14);
   const [showFxStrip, setShowFxStrip] = useState(true);
+  const [showSeqStrip, setShowSeqStrip] = useState(true);
   const [fxTarget, setFxTarget] = useState<'A' | 'B' | 'AB'>('A');
   const [fxState, setFxState] = useState<DeckFxState>({ ...DEFAULT_FX_STATE });
+  const fxStateRef = useRef(fxState);
+  fxStateRef.current = fxState;
+
+  // TR-S 16-step sequencer state
+  const [seqPlaying, setSeqPlaying] = useState(false);
+  const [seqBpm, setSeqBpm] = useState(124);
+  const [seqLevel, setSeqLevel] = useState(0.75);
+  const [seqCue, setSeqCue] = useState(false);
+  const [seqStep, setSeqStep] = useState(0);
+  const [seqGrid, setSeqGrid] = useState<SeqGrid>(() =>
+    SEQ_PRESETS.HOUSE.map((row) => [...row])
+  );
+  const seqGridRef = useRef(seqGrid);
+  seqGridRef.current = seqGrid;
+  const seqLevelRef = useRef(seqLevel);
+  seqLevelRef.current = seqLevel;
+  const seqStepRef = useRef(0);
+
   const [showDiag, setShowDiag] = useState(false);
   const [diagLogs, setDiagLogs] = useState<string[]>([]);
 
@@ -130,6 +157,8 @@ export function App() {
     Array(8).fill(false),
     Array(8).fill(false),
   ]);
+  const hotCuesRef = useRef(hotCues);
+  hotCuesRef.current = hotCues;
 
   const [bridgeEnabled, setBridgeEnabled] = useState(false);
   const [bridgeConnected, setBridgeConnected] = useState(false);
@@ -173,6 +202,7 @@ export function App() {
     if (patch.eqHigh !== undefined) engine.setEqHigh(patch.eqHigh, deck);
     if (patch.eqMid !== undefined) engine.setEqMid(patch.eqMid, deck);
     if (patch.eqLow !== undefined) engine.setEqLow(patch.eqLow, deck);
+    if (patch.filter !== undefined) engine.setFilter(patch.filter, deck);
     if (patch.volume !== undefined) engine.setVolume(patch.volume, deck);
     if (patch.cueEnable !== undefined) engine.setCueEnable(patch.cueEnable, deck);
 
@@ -183,59 +213,69 @@ export function App() {
     }
   }, []);
 
-  // Initialize Roland DJ-202 MIDI mapper
+  // Stable ref holding live MIDI callbacks (prevents stale closures in WebMIDI handler)
+  const midiCallbacksRef = useRef<MidiHandlerCallbacks | null>(null);
+
+  // Initialize Roland DJ-202 MIDI mapper once
   useEffect(() => {
     const midi = new RolandDj202Midi({
-      onPlayToggle: (deck) => {
-        void engineRef.current?.ensureResumed().then(() => {
-          engineRef.current?.togglePlay(deck);
-        });
-      },
-      onCuePress: (deck, pressed) => {
-        void engineRef.current?.ensureResumed().then(() => {
-          engineRef.current?.triggerCue(pressed, deck);
-        });
-      },
-      onCueMonitorToggle: (deck) => {
-        const cur = deck === 0 ? chARef.current.cueEnable : chBRef.current.cueEnable;
-        handleChannelChange(deck, { cueEnable: !cur });
-      },
-      onVolume: (deck, val) => handleChannelChange(deck, { volume: val }),
-      onPitch: (deck, ratio) => {
-        engineRef.current?.setPitch(ratio, deck);
-        const pct = (ratio - 1) * 100;
-        setPitchPct((prev) => (deck === 0 ? [pct, prev[1]] : [prev[0], pct]));
-      },
-      onEq: (deck, band, val) => {
-        if (band === 'high') handleChannelChange(deck, { eqHigh: val });
-        else if (band === 'mid') handleChannelChange(deck, { eqMid: val });
-        else handleChannelChange(deck, { eqLow: val });
-      },
-      onGain: (deck, val) => handleChannelChange(deck, { gain: val }),
-      onPlatterTouch: (deck, touched) => engineRef.current?.setScratchTouch(touched, deck),
-      onPlatterJog: (deck, ticks) => {
-        const sr = engineRef.current?.sampleRate ?? 48000;
-        engineRef.current?.addScratchDelta(ticks * (sr / 260), deck);
-      },
-      onCrossfader: (val) => {
-        engineRef.current?.setCrossfader(val);
-        setCrossfader(val);
-      },
-      onCueMix: (val) => {
-        engineRef.current?.setCueMix(val);
-        setCueMix(val);
-      },
-      onMasterGain: (val) => {
-        engineRef.current?.setMasterGain(val);
-        setMasterGain(val);
-      },
-      onLastMessage: (msg) => {
-        setMidiLastMsg(msg);
-        setLearningAction(null);
-      },
+      onPlayToggle: (d) => midiCallbacksRef.current?.onPlayToggle(d),
+      onCuePress: (d, p) => midiCallbacksRef.current?.onCuePress(d, p),
+      onSync: (d) => midiCallbacksRef.current?.onSync(d),
+      onCueMonitorToggle: (d) => midiCallbacksRef.current?.onCueMonitorToggle(d),
+      onVolume: (d, v) => midiCallbacksRef.current?.onVolume(d, v),
+      onPitch: (d, r) => midiCallbacksRef.current?.onPitch(d, r),
+      onEq: (d, b, v) => midiCallbacksRef.current?.onEq(d, b, v),
+      onFilter: (d, v) => midiCallbacksRef.current?.onFilter(d, v),
+      onGain: (d, v) => midiCallbacksRef.current?.onGain(d, v),
+      onPlatterTouch: (d, t) => midiCallbacksRef.current?.onPlatterTouch(d, t),
+      onPlatterJog: (d, ticks) => midiCallbacksRef.current?.onPlatterJog(d, ticks),
+      onLoopToggle: (d, beats) => midiCallbacksRef.current?.onLoopToggle(d, beats),
+      onHotCueTrigger: (d, s) => midiCallbacksRef.current?.onHotCueTrigger(d, s),
+      onHotCueClear: (d, s) => midiCallbacksRef.current?.onHotCueClear(d, s),
+      onCrossfader: (v) => midiCallbacksRef.current?.onCrossfader(v),
+      onCueMix: (v) => midiCallbacksRef.current?.onCueMix(v),
+      onMasterGain: (v) => midiCallbacksRef.current?.onMasterGain(v),
+      onFxTarget: (t) => midiCallbacksRef.current?.onFxTarget(t),
+      onFxToggle: (fx) => midiCallbacksRef.current?.onFxToggle(fx),
+      onFxBrakeHold: (a) => midiCallbacksRef.current?.onFxBrakeHold(a),
+      onFxParam: (p, v) => midiCallbacksRef.current?.onFxParam(p, v),
+      onSeqStartStop: (p) => midiCallbacksRef.current?.onSeqStartStop(p),
+      onSeqSync: (en) => midiCallbacksRef.current?.onSeqSync(en),
+      onSeqCueToggle: () => midiCallbacksRef.current?.onSeqCueToggle(),
+      onSeqLevel: (v) => midiCallbacksRef.current?.onSeqLevel(v),
+      onSeqPad: (idx) => midiCallbacksRef.current?.onSeqPad(idx),
+      onLastMessage: (m) => midiCallbacksRef.current?.onLastMessage?.(m),
+      onLearned: (a, k) => midiCallbacksRef.current?.onLearned?.(a, k),
     });
     midiRef.current = midi;
-  }, [handleChannelChange]);
+  }, []);
+
+  // TR-S 16-step sequencer clock
+  useEffect(() => {
+    if (!seqPlaying) return;
+    const stepMs = (60 / Math.max(60, Math.min(200, seqBpm)) / 4) * 1000;
+    const fireStep = () => {
+      const s = seqStepRef.current;
+      setSeqStep(s);
+      const ctx = engineRef.current?.audioContext;
+      if (ctx) {
+        const g = seqGridRef.current;
+        for (let v = 0; v < g.length; v++) {
+          if (g[v][s]) {
+            triggerDrumVoice(ctx, v, seqLevelRef.current);
+          }
+        }
+      }
+      if (s % 4 === 0) {
+        midiRef.current?.sendSequencerBeat(Math.floor(s / 4) + 1);
+      }
+      seqStepRef.current = (s + 1) % 16;
+    };
+    fireStep();
+    const id = window.setInterval(fireStep, stepMs);
+    return () => window.clearInterval(id);
+  }, [seqPlaying, seqBpm]);
 
   // Throttled UI telemetry (~20fps when idle/playing, instant on state change) + 25fps DJ-202 LED feedback
   useEffect(() => {
@@ -256,6 +296,8 @@ export function App() {
           deckBPlaying: t.decks[1].isPlaying,
           deckACue: chARef.current.cueEnable,
           deckBCue: chBRef.current.cueEnable,
+          hotCuesA: hotCuesRef.current[0],
+          hotCuesB: hotCuesRef.current[1],
           peakA: Math.max(t.decks[0].peakL, t.decks[0].peakR),
           peakB: Math.max(t.decks[1].peakL, t.decks[1].peakR),
         });
@@ -521,6 +563,122 @@ export function App() {
     }
   };
 
+  const handleSeqTogglePlay = (force?: boolean) => {
+    void engineRef.current?.ensureResumed().then(() => {
+      setSeqPlaying((prev) => {
+        const next = force !== undefined ? force : !prev;
+        if (next) seqStepRef.current = 0;
+        return next;
+      });
+    });
+  };
+
+  const handleSeqSyncToDeck = () => {
+    // Pick playing deck with higher volume, or fallback to whichever has a BPM
+    const bpmA = tracks[0]?.bpm ? tracks[0].bpm * (1 + pitchPct[0] / 100) : null;
+    const bpmB = tracks[1]?.bpm ? tracks[1].bpm * (1 + pitchPct[1] / 100) : null;
+    const activeBpm =
+      telemetry.decks[0].isPlaying && bpmA
+        ? bpmA
+        : telemetry.decks[1].isPlaying && bpmB
+          ? bpmB
+          : bpmA ?? bpmB;
+    if (!activeBpm) return;
+    const clamped = Math.max(60, Math.min(200, Math.round(activeBpm * 10) / 10));
+    setSeqBpm(clamped);
+    midiRef.current?.sendSequencerBpm(clamped);
+    pushDiag(`TR-S Sequencer synced to ${clamped.toFixed(1)} BPM (0xEA sent to DJ-202)`);
+  };
+
+  const handleSeqTriggerVoice = (voiceIdx: number) => {
+    void engineRef.current?.ensureResumed().then(() => {
+      const ctx = engineRef.current?.audioContext;
+      if (ctx) triggerDrumVoice(ctx, voiceIdx, seqLevelRef.current);
+    });
+  };
+
+  // Refresh live MIDI callback ref on every render so hardware controls never see stale state
+  midiCallbacksRef.current = {
+    onPlayToggle: (deck) => {
+      void engineRef.current?.ensureResumed().then(() => {
+        engineRef.current?.togglePlay(deck);
+      });
+    },
+    onCuePress: (deck, pressed) => {
+      void engineRef.current?.ensureResumed().then(() => {
+        engineRef.current?.triggerCue(pressed, deck);
+      });
+    },
+    onSync: (deck) => handleSyncDeck(deck),
+    onCueMonitorToggle: (deck) => {
+      const cur = deck === 0 ? chARef.current.cueEnable : chBRef.current.cueEnable;
+      handleChannelChange(deck, { cueEnable: !cur });
+    },
+    onVolume: (deck, val) => handleChannelChange(deck, { volume: val }),
+    onPitch: (deck, ratio) => {
+      engineRef.current?.setPitch(ratio, deck);
+      const pct = (ratio - 1) * 100;
+      setPitchPct((prev) => (deck === 0 ? [pct, prev[1]] : [prev[0], pct]));
+    },
+    onEq: (deck, band, val) => {
+      if (band === 'high') handleChannelChange(deck, { eqHigh: val });
+      else if (band === 'mid') handleChannelChange(deck, { eqMid: val });
+      else handleChannelChange(deck, { eqLow: val });
+    },
+    onFilter: (deck, val) => {
+      void engineRef.current?.ensureResumed();
+      handleChannelChange(deck, { filter: val });
+    },
+    onGain: (deck, val) => handleChannelChange(deck, { gain: val }),
+    onPlatterTouch: (deck, touched) => engineRef.current?.setScratchTouch(touched, deck),
+    onPlatterJog: (deck, ticks) => {
+      const sr = engineRef.current?.sampleRate ?? 48000;
+      engineRef.current?.addScratchDelta(ticks * (sr / 260), deck);
+    },
+    onLoopToggle: (deck, beats) => handleToggleLoop(deck, beats),
+    onHotCueTrigger: (deck, slot) => handleTriggerHotCue(deck, slot),
+    onHotCueClear: (deck, slot) => handleClearHotCue(deck, slot),
+    onCrossfader: (val) => {
+      engineRef.current?.setCrossfader(val);
+      setCrossfader(val);
+    },
+    onCueMix: (val) => {
+      engineRef.current?.setCueMix(val);
+      setCueMix(val);
+    },
+    onMasterGain: (val) => {
+      engineRef.current?.setMasterGain(val);
+      setMasterGain(val);
+    },
+    onFxTarget: (t) => setFxTarget(t),
+    onFxToggle: (fx) => {
+      const cur = fxStateRef.current;
+      if (fx === 'slip') handleUpdateFx({ slipActive: !cur.slipActive });
+      else if (fx === 'echo') handleUpdateFx({ echoActive: !cur.echoActive });
+      else if (fx === 'crush') handleUpdateFx({ crushActive: !cur.crushActive });
+      else if (fx === 'gater') handleUpdateFx({ gaterActive: !cur.gaterActive });
+    },
+    onFxBrakeHold: (active) => handleUpdateFx({ brakeActive: active }),
+    onFxParam: (param, val) => {
+      if (param === 'gain') handleUpdateFx({ echoWet: val });
+      else if (param === 'echoFeedback') handleUpdateFx({ echoFeedback: val });
+      else if (param === 'crushMacro') handleUpdateFx({ crushMacro: val });
+      else if (param === 'gaterDepth') handleUpdateFx({ gaterDepth: val });
+    },
+    onSeqStartStop: (playing) => handleSeqTogglePlay(playing),
+    onSeqSync: (enable) => {
+      if (enable) handleSeqSyncToDeck();
+    },
+    onSeqCueToggle: () => setSeqCue((v) => !v),
+    onSeqLevel: (val) => setSeqLevel(val),
+    onSeqPad: (idx) => handleSeqTriggerVoice(idx),
+    onLastMessage: (msg) => setMidiLastMsg(msg),
+    onLearned: (action, key) => {
+      setLearningAction(null);
+      pushDiag(`MIDI LEARNED: ${action} <- ${key}`);
+    },
+  };
+
   return (
     <div className="min-h-screen bg-black text-slate-100 flex flex-col">
       {/* Top SobinMusic Header Bar */}
@@ -667,6 +825,18 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setShowSeqStrip((v) => !v)}
+            className={`px-2 py-1 border font-bold uppercase flex items-center gap-1 ${
+              showSeqStrip
+                ? 'border-amber-500 bg-amber-500 text-black'
+                : 'border-zinc-700 text-zinc-300 hover:border-amber-500'
+            }`}
+          >
+            SEQ
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               const next = !splitMono;
               setSplitMono(next);
@@ -705,55 +875,56 @@ export function App() {
         </div>
       </header>
 
-      {/* Optional MIDI Learn Bar */}
+      {/* Expanded MIDI Learn Bar */}
       {showMidiLearn && (
-        <div className="border-b border-amber-600/70 bg-zinc-950 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-amber-400 mr-1">
-              {learningAction ? `MOVE CONTROL FOR: ${learningAction}` : 'CLICK TARGET THEN MOVE DJ-202:'}
+        <div className="border-b border-amber-600/70 bg-zinc-950 px-4 py-2 flex flex-col gap-2 text-[10px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-amber-400">
+              {learningAction
+                ? `MOVE CONTROL ON DJ-202 FOR: ${learningAction}`
+                : 'PRE-MAPPED TO ROLAND DJ-202 — CLICK ANY TARGET BELOW TO REMAP:'}
             </span>
-            {(
-              [
-                'deckA.play',
-                'deckA.platterTouch',
-                'deckA.platterJog',
-                'deckA.volume',
-                'deckB.play',
-                'deckB.platterTouch',
-                'deckB.platterJog',
-                'deckB.volume',
-                'mixer.crossfader',
-              ] as MidiAction[]
-            ).map((act) => (
+            <div className="flex items-center gap-2">
+              {midiLastMsg && <span className="text-cyan-300">LAST: {midiLastMsg}</span>}
               <button
-                key={act}
                 type="button"
                 onClick={() => {
-                  setLearningAction(act);
-                  midiRef.current?.armLearn(act);
+                  midiRef.current?.resetBindings();
+                  setLearningAction(null);
+                  pushDiag('MIDI bindings reset to Roland DJ-202 hardware defaults');
                 }}
-                className={`px-1.5 py-0.5 border ${
-                  learningAction === act
-                    ? 'border-amber-400 bg-amber-500 text-black font-bold'
-                    : 'border-zinc-700 text-zinc-300 hover:border-amber-500'
-                }`}
+                className="px-2 py-0.5 border border-red-700 text-red-400 hover:bg-red-600 hover:text-white"
               >
-                {act}
+                RESET MAP
               </button>
-            ))}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {midiLastMsg && <span className="text-zinc-400">LAST: {midiLastMsg}</span>}
-            <button
-              type="button"
-              onClick={() => {
-                midiRef.current?.resetBindings();
-                setLearningAction(null);
-              }}
-              className="px-2 py-0.5 border border-red-700 text-red-400 hover:bg-red-600 hover:text-white"
-            >
-              RESET MAP
-            </button>
+
+          <div className="flex flex-col gap-1.5">
+            {MIDI_LEARN_GROUPS.map((group) => (
+              <div key={group.label} className="flex flex-wrap items-center gap-1">
+                <span className="text-[9px] font-bold text-zinc-500 w-36 shrink-0">
+                  {group.label}
+                </span>
+                {group.actions.map((act) => (
+                  <button
+                    key={act}
+                    type="button"
+                    onClick={() => {
+                      setLearningAction(act);
+                      midiRef.current?.armLearn(act);
+                    }}
+                    className={`px-1.5 py-0.5 border text-[9px] ${
+                      learningAction === act
+                        ? 'border-amber-400 bg-amber-500 text-black font-bold'
+                        : 'border-zinc-800 text-zinc-300 hover:border-amber-500'
+                    }`}
+                  >
+                    {act.split('.')[1]}
+                  </button>
+                ))}
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -989,6 +1160,37 @@ export function App() {
             onTargetChange={setFxTarget}
             fxState={fxState}
             onUpdateFx={handleUpdateFx}
+          />
+        )}
+
+        {/* TR-S 16-Step Sequencer */}
+        {showSeqStrip && (
+          <SequencerPanel
+            playing={seqPlaying}
+            bpm={seqBpm}
+            level={seqLevel}
+            cueEnabled={seqCue}
+            currentStep={seqStep}
+            grid={seqGrid}
+            onTogglePlay={() => handleSeqTogglePlay()}
+            onBpmChange={(v) => {
+              setSeqBpm(v);
+              midiRef.current?.sendSequencerBpm(v);
+            }}
+            onSyncToDeck={handleSeqSyncToDeck}
+            onLevelChange={setSeqLevel}
+            onCueToggle={() => setSeqCue((v) => !v)}
+            onToggleStep={(vIdx, sIdx) =>
+              setSeqGrid((prev) =>
+                prev.map((row, r) =>
+                  r === vIdx ? row.map((cell, c) => (c === sIdx ? !cell : cell)) : row
+                )
+              )
+            }
+            onTriggerVoice={handleSeqTriggerVoice}
+            onLoadPreset={(preset) =>
+              setSeqGrid(SEQ_PRESETS[preset].map((row) => [...row]))
+            }
           />
         )}
 

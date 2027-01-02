@@ -7,6 +7,7 @@ export interface ChannelMixerState {
   eqHigh: number;
   eqMid: number;
   eqLow: number;
+  filter: number;
   volume: number;
   cueEnable: boolean;
 }
@@ -95,6 +96,35 @@ export const MixerPanel: React.FC<MixerPanelProps> = ({
           />
         </div>
       ))}
+
+      <div className="flex flex-col gap-0.5 pt-0.5">
+        <div className="flex justify-between text-[9px] text-cyan-300">
+          <span title="Bipolar DJ Filter: Left=LPF, Center=Flat, Right=HPF (shared mix bus)">
+            FILTER
+          </span>
+          <button
+            type="button"
+            onClick={() => onChannelChange(deck, { filter: 0 })}
+            className="hover:text-white"
+            title="Reset filter to flat"
+          >
+            {Math.abs(state.filter) < 0.04
+              ? 'FLAT'
+              : state.filter < 0
+                ? `LP ${Math.round(-state.filter * 100)}%`
+                : `HP ${Math.round(state.filter * 100)}%`}
+          </button>
+        </div>
+        <input
+          type="range"
+          min={-1}
+          max={1}
+          step={0.02}
+          value={state.filter}
+          onChange={(e) => onChannelChange(deck, { filter: parseFloat(e.target.value) })}
+          className="dj-slider h-1.5 w-full"
+        />
+      </div>
 
       <div className="flex flex-col gap-0.5 pt-1 border-t border-zinc-800">
         <div className="flex justify-between text-[9px] text-zinc-300 font-bold">

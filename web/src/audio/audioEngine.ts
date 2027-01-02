@@ -70,6 +70,9 @@ export interface LoadedTrackInfo {
 export class DjAudioEngine {
   private ctx: AudioContext | null = null;
   private worklet: AudioWorkletNode | null = null;
+  private busLpf: BiquadFilterNode | null = null;
+  private busHpf: BiquadFilterNode | null = null;
+  private filterVals: [number, number] = [0, 0];
   private bridge: SabControlBridge | null = null;
   private analysisWorker: Worker | null = null;
   private analysisJobId = 0;
@@ -105,6 +108,10 @@ export class DjAudioEngine {
 
   public get outputChannels(): number {
     return this.channelCount;
+  }
+
+  public get audioContext(): AudioContext | null {
+    return this.ctx;
   }
 
   public getLatencyMs(): number | null {
@@ -167,7 +174,21 @@ export class DjAudioEngine {
       outputChannelCount: [this.channelCount],
       channelInterpretation: 'discrete',
     });
-    worklet.connect(ctx.destination);
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 20000;
+    lpf.Q.value = 0.7;
+
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = 20;
+    hpf.Q.value = 0.7;
+
+    worklet.connect(lpf);
+    lpf.connect(hpf);
+    hpf.connect(ctx.destination);
+    this.busLpf = lpf;
+    this.busHpf = hpf;
     this.worklet = worklet;
 
     await new Promise<void>((resolve, reject) => {
@@ -360,6 +381,41 @@ export class DjAudioEngine {
   }
   public setSplitMono(enabled: boolean): void {
     this.pushCmd(CMD_SET_SPLIT_MONO, 0, enabled ? 1 : 0, 0);
+  }
+  /**
+   * Bipolar DJ color filter (-1 = Low-Pass, 0 = flat/bypass, +1 = High-Pass).
+   * Applied smoothly via Web Audio BiquadFilterNodes on the stereo mix bus.
+   */
+  public setFilter(valNeg1To1: number, deckId: DeckId): void {
+    const clamped = Math.max(-1, Math.min(1, valNeg1To1));
+    this.filterVals[deckId] = Math.abs(clamped) < 0.04 ? 0 : clamped;
+    if (!this.ctx || !this.busLpf || !this.busHpf) return;
+    const now = this.ctx.currentTime;
+    // Choose whichever deck's filter is further from center
+    const eff =
+      Math.abs(this.filterVals[0]) >= Math.abs(this.filterVals[1])
+        ? this.filterVals[0]
+        : this.filterVals[1];
+    if (eff < 0) {
+      const amt = -eff;
+      const lpFreq = 20000 * Math.pow(160 / 20000, amt);
+      this.busLpf.frequency.setTargetAtTime(lpFreq, now, 0.015);
+      this.busLpf.Q.setTargetAtTime(0.7 + amt * 2.5, now, 0.015);
+      this.busHpf.frequency.setTargetAtTime(20, now, 0.015);
+      this.busHpf.Q.setTargetAtTime(0.7, now, 0.015);
+    } else if (eff > 0) {
+      const amt = eff;
+      const hpFreq = 20 * Math.pow(5200 / 20, amt);
+      this.busHpf.frequency.setTargetAtTime(hpFreq, now, 0.015);
+      this.busHpf.Q.setTargetAtTime(0.7 + amt * 2.5, now, 0.015);
+      this.busLpf.frequency.setTargetAtTime(20000, now, 0.015);
+      this.busLpf.Q.setTargetAtTime(0.7, now, 0.015);
+    } else {
+      this.busLpf.frequency.setTargetAtTime(20000, now, 0.015);
+      this.busLpf.Q.setTargetAtTime(0.7, now, 0.015);
+      this.busHpf.frequency.setTargetAtTime(20, now, 0.015);
+      this.busHpf.Q.setTargetAtTime(0.7, now, 0.015);
+    }
   }
 
   // Rust FX Rack controls

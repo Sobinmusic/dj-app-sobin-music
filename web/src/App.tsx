@@ -442,7 +442,7 @@ export function App() {
       setBridgeEnabled(false);
       setBridgeConnected(false);
     } else {
-      bridgeClientRef.current.connect('ws://127.0.0.1:9001');
+      bridgeClientRef.current.connect('ws://127.0.0.1:9101');
       engineRef.current?.setNativeBridge(bridgeClientRef.current, true);
       setBridgeEnabled(true);
     }
@@ -768,7 +768,7 @@ export function App() {
                   ? 'border-amber-500 bg-amber-500/20 text-amber-300'
                   : 'border-zinc-700 text-zinc-300 hover:border-red-500'
             }`}
-            title="Mirror UI controls to local Rust ASIO/WASAPI bridge (ws://127.0.0.1:9001)"
+            title="Mirror UI controls to local Rust ASIO/WASAPI bridge (ws://127.0.0.1:9101)"
           >
             <Radio className="h-3 w-3" />
             {bridgeConnected ? 'BRIDGE: WS OK' : bridgeEnabled ? 'BRIDGE: CONNECTING' : 'BRIDGE: OFF'}

@@ -1,6 +1,6 @@
 # SobinMusic DJ — Native Low-Latency Audio & Roland DJ-202 Bridge
 
-Reuses the exact `rust-dsp` (`dj_dsp`) engine on native Windows **WASAPI** or **ASIO** with direct **`midir`** USB MIDI for your **Roland DJ-202** (~2.67 ms 128-sample block latency) and a local WebSocket server (`ws://127.0.0.1:9001`).
+Reuses the exact `rust-dsp` (`dj_dsp`) engine on native Windows **WASAPI** or **ASIO** with direct **`midir`** USB MIDI for your **Roland DJ-202** (~2.67 ms 128-sample block latency) and a local WebSocket server (`ws://127.0.0.1:9101`).
 
 ## 1. Quick Start (Windows WASAPI — No Extra SDK Needed)
 ```powershell

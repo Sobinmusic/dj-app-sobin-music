@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use dj_dsp::{
     DspEngine, CMD_CUE_PRESS, CMD_PLAY_PAUSE, CMD_SCRATCH_DELTA, CMD_SCRATCH_TOUCH,
-    CMD_SEEK_SECONDS, CMD_SET_CROSSFADER, CMD_SET_CUE_ENABLE, CMD_SET_CUE_MIX, CMD_SET_EQ_HIGH,
+    CMD_SET_CROSSFADER, CMD_SET_CUE_ENABLE, CMD_SET_CUE_MIX, CMD_SET_EQ_HIGH,
     CMD_SET_EQ_LOW, CMD_SET_EQ_MID, CMD_SET_GAIN, CMD_SET_MASTER_GAIN, CMD_SET_PITCH,
     CMD_SET_VOLUME,
 };
@@ -152,7 +152,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                     let on = msg_type == 0x90 && d2 > 0;
                     if ch == 0 || ch == 1 {
                         match d1 {
-                            0x0b if on => {
+                            0x00 if on => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_PLAY_PAUSE,
                                     deck_id: ch,
@@ -160,7 +160,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: 0.0,
                                 });
                             }
-                            0x0c => {
+                            0x01 => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_CUE_PRESS,
                                     deck_id: ch,
@@ -176,7 +176,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: 0.0,
                                 });
                             }
-                            0x22 | 0x23 => {
+                            0x06 => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SCRATCH_TOUCH,
                                     deck_id: ch,
@@ -194,7 +194,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
 
                     if ch == 0 || ch == 1 {
                         match d1 {
-                            0x21 | 0x22 => {
+                            0x06 => {
                                 let rel = (d2 as i32) - 64;
                                 if rel != 0 {
                                     let _ = tx.try_send(AudioMsg::Control {
@@ -205,7 +205,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     });
                                 }
                             }
-                            0x13 => {
+                            0x1c => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_VOLUME,
                                     deck_id: ch,
@@ -221,7 +221,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: 1.0 + norm_bi * 0.08,
                                 });
                             }
-                            0x07 => {
+                            0x17 => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_EQ_HIGH,
                                     deck_id: ch,
@@ -229,7 +229,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: norm02,
                                 });
                             }
-                            0x0b => {
+                            0x18 => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_EQ_MID,
                                     deck_id: ch,
@@ -237,7 +237,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: norm02,
                                 });
                             }
-                            0x0f => {
+                            0x19 => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_EQ_LOW,
                                     deck_id: ch,
@@ -255,7 +255,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                             }
                             _ => {}
                         }
-                    } else if ch == 6 {
+                    } else if ch == 15 {
                         match d1 {
                             0x08 => {
                                 let _ = tx.try_send(AudioMsg::Control {
@@ -265,7 +265,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: norm_bi,
                                 });
                             }
-                            0x0a => {
+                            0x0d => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_CUE_MIX,
                                     deck_id: 0,
@@ -273,7 +273,7 @@ fn setup_midi(tx: Sender<AudioMsg>) -> Option<String> {
                                     f_val: norm01,
                                 });
                             }
-                            0x0c => {
+                            0x0e => {
                                 let _ = tx.try_send(AudioMsg::Control {
                                     cmd: CMD_SET_MASTER_GAIN,
                                     deck_id: 0,
@@ -317,15 +317,15 @@ fn main() {
         .default_output_config()
         .expect("Failed to read default output config");
 
-    let sample_rate = 48_000_u32;
+    let sample_rate = supported.sample_rate().0;
     let channels = if supported.channels() >= 4 { 4 } else { 2 };
     let config = cpal::StreamConfig {
         channels,
         sample_rate: cpal::SampleRate(sample_rate),
-        buffer_size: cpal::BufferSize::Fixed(128),
+        buffer_size: cpal::BufferSize::Default,
     };
 
-    println!("[AUDIO] Host: {host_name} | Device: {device_name} | {sample_rate} Hz | {channels} ch | 128-sample block (~2.67ms)");
+    println!("[AUDIO] Host: {host_name} | Device: {device_name} | {sample_rate} Hz | {channels} ch");
 
     let (tx, rx): (Sender<AudioMsg>, Receiver<AudioMsg>) = bounded(512);
     let midi_in_name = setup_midi(tx.clone());
@@ -385,7 +385,12 @@ fn main() {
 
     stream.play().expect("Failed to start audio stream");
 
-    // Local WebSocket bridge for web UI integration (ws://127.0.0.1:9001)
+    // Local WebSocket bridge for web UI integration (default ws://127.0.0.1:9101; override with SOBIN_BRIDGE_PORT)
+    let port: u16 = std::env::var("SOBIN_BRIDGE_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9101);
+    let addr = format!("127.0.0.1:{port}");
     let status_json = serde_json::to_string(&BridgeStatus {
         host: host_name,
         device: device_name,
@@ -395,8 +400,8 @@ fn main() {
     })
     .unwrap();
 
-    let server = TcpListener::bind("127.0.0.1:9001").expect("Failed to bind ws://127.0.0.1:9001");
-    println!("[BRIDGE] WebSocket server listening on ws://127.0.0.1:9001");
+    let server = TcpListener::bind(&addr).unwrap_or_else(|e| panic!("Failed to bind ws://{addr}: {e}"));
+    println!("[BRIDGE] WebSocket server listening on ws://{addr}");
 
     for stream in server.incoming().flatten() {
         let tx_ws = tx.clone();
